@@ -61,3 +61,20 @@ def cleanup_cameras():
             'status': 'error',
             'message': str(e)
         }), 500
+
+
+@hello_bp.route('/api/cameras', methods=['GET'])
+def camera_status():
+    """Get current camera mapping status — useful for debugging after reboot"""
+    try:
+        from app.services.camera_resolver import get_all_camera_mappings
+        mappings = get_all_camera_mappings()
+        return jsonify({
+            'status': 'success',
+            'cameras': mappings
+        })
+    except Exception as e:
+        return jsonify({
+            'status': 'error',
+            'message': f'Camera resolver not available: {str(e)}'
+        }), 500

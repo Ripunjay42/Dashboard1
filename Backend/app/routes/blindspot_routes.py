@@ -18,8 +18,10 @@ def preload_models():
 @blindspot_bp.route('/start', methods=['POST'])
 def start_detection():
     """Start blind spot detection with optional single camera mode"""
-    left_cam_id = current_app.config.get('LEFT_CAMERA_ID', 4)
-    right_cam_id = current_app.config.get('RIGHT_CAMERA_ID', 6)
+    # Use resolved camera IDs (auto-detected from device identity on Jetson)
+    from app.services.camera_resolver import resolve_camera_id
+    left_cam_id = resolve_camera_id('blindspot_left', current_app.config.get('LEFT_CAMERA_ID', 4))
+    right_cam_id = resolve_camera_id('blindspot_right', current_app.config.get('RIGHT_CAMERA_ID', 6))
     
     # Get camera mode from request body (default: 'left' for less Jetson load)
     data = request.get_json() or {}

@@ -18,9 +18,9 @@ def preload_model():
 @dms_bp.route('/start', methods=['POST'])
 def start_detection():
     """Start DMS detection"""
-    # Use camera ID 0 for DMS (front-facing driver camera)
-    # Can be configured in config.py if needed
-    camera_id = current_app.config.get('DMS_CAMERA_ID', 8)
+    # Use resolved camera ID (auto-detected from device identity on Jetson)
+    from app.services.camera_resolver import resolve_camera_id
+    camera_id = resolve_camera_id('dms', current_app.config.get('DMS_CAMERA_ID', 8))
     
     result = dms_controller.start_detection(camera_id)
     if isinstance(result, tuple):

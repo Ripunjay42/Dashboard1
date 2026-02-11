@@ -33,4 +33,13 @@ def create_app():
     # Models will be loaded lazily on first use (when user clicks feature)
     # No pre-initialization - cameras start only when user clicks Pothole/Blind Spot
     
+    # Resolve persistent camera IDs on startup (auto-detects correct indexes on Jetson)
+    if Config.IS_JETSON:
+        try:
+            resolved = Config.resolve_camera_ids()
+            for key, value in resolved.items():
+                app.config[key] = value
+        except Exception as e:
+            print(f"⚠️ Camera auto-resolve failed: {e}")
+    
     return app
