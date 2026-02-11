@@ -123,15 +123,19 @@ const PotholeDetector = ({ onBack }) => {
     await new Promise(resolve => setTimeout(resolve, 100));
     
     try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
       await fetch(`${API_URL}/stop`, {
         method: 'POST',
+        signal: controller.signal,
       });
-      setIsActive(false);
-      setTopPotholeDetected(false);
-      setBottomPotholeDetected(false);
+      clearTimeout(timeout);
     } catch (err) {
-      console.error('Error stopping detection:', err);
+      console.warn('Stop request timed out or failed:', err.message);
     }
+    setIsActive(false);
+    setTopPotholeDetected(false);
+    setBottomPotholeDetected(false);
   };
 
   // Handle view mode change - switch camera on backend
@@ -139,6 +143,7 @@ const PotholeDetector = ({ onBack }) => {
     if (newMode === viewMode || !isActive) return;
     
     console.log(`Switching camera view from ${viewMode} to ${newMode}...`);
+    setError(null);
     
     // Clear current feeds
     if (topImgRef.current) topImgRef.current.src = '';
@@ -148,27 +153,55 @@ const PotholeDetector = ({ onBack }) => {
     setLoadingMessage(`Switching to ${newMode === 'both' ? 'dual' : newMode} camera...`);
     
     try {
-      // Stop current detection
-      await fetch(`${API_URL}/stop`, { method: 'POST' });
-      await new Promise(resolve => setTimeout(resolve, 500)); // Wait for camera release
-      
-      // Start with new mode
-      const response = await fetch(`${API_URL}/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ camera: newMode })
-      });
-      const data = await response.json();
-      
-      if (data.status === 'success') {
-        setFeedKey(Date.now()); // Force new feed
-        setViewMode(newMode);
-        setLoading(false);
-        console.log(`✓ Switched to ${newMode} camera`);
-      } else {
-        setError(data.message || 'Failed to switch camera');
-        setLoading(false);
+      // Stop current detection with timeout
+      const stopController = new AbortController();
+      const stopTimeout = setTimeout(() => stopController.abort(), 5000);
+      try {
+        await fetch(`${API_URL}/stop`, { method: 'POST', signal: stopController.signal });
+      } catch (e) {
+        console.warn('Stop timed out, proceeding anyway:', e.message);
       }
+      clearTimeout(stopTimeout);
+      
+      await new Promise(resolve => setTimeout(resolve, 300)); // Wait for camera release
+      
+      // Retry loop for start (camera may still be releasing)
+      let lastError = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const response = await fetch(`${API_URL}/start`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ camera: newMode })
+          });
+          const data = await response.json();
+          
+          if (data.status === 'success') {
+            setFeedKey(Date.now());
+            setViewMode(newMode);
+            setLoading(false);
+            console.log(`✓ Switched to ${newMode} camera`);
+            return;
+          }
+          
+          // 409 = camera still busy, retry after short wait
+          if (response.status === 409 && attempt < 2) {
+            console.log(`Camera busy (attempt ${attempt + 1}), retrying...`);
+            await new Promise(resolve => setTimeout(resolve, 500));
+            continue;
+          }
+          
+          lastError = data.message || 'Failed to switch camera';
+        } catch (err) {
+          lastError = err.message;
+          if (attempt < 2) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+          }
+        }
+      }
+      
+      setError(lastError || 'Failed to switch camera after retries');
+      setLoading(false);
     } catch (err) {
       setError('Error switching camera');
       setLoading(false);

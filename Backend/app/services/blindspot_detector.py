@@ -767,13 +767,13 @@ class DualCameraManager:
         last_gc = time.time()
         
         while self.running and not self._stop_event.is_set():
-            if not self.left_cap or not self.left_cap.isOpened():
-                # Use event wait for faster response to stop signal
+            # Local reference - safe even if stop() sets self.left_cap = None
+            cap = self.left_cap
+            if not cap or not cap.isOpened():
                 if self._stop_event.wait(timeout=0.01):
                     break
                 continue
             
-            # Quick check for stop signal
             if self._stop_event.is_set():
                 break
             
@@ -784,17 +784,23 @@ class DualCameraManager:
                 last_gc = current_time
                 print(f"🗑️ Blindspot Left: GC performed (frame {frame_counter})")
             
-            # SMOOTH APPROACH: Always grab twice - first discards buffered, second is fresh
-            # This prevents lag WITHOUT causing stutter
-            self.left_cap.grab()  # Discard potentially stale frame
-            
-            # Now grab and retrieve the fresh frame
-            if not self.left_cap.grab():
-                if self._stop_event.wait(timeout=0.001):
+            # Grab frames using local cap ref (safe if stop() releases camera mid-loop)
+            try:
+                cap.grab()  # Discard potentially stale frame
+                
+                # Quick stop check between grabs (prevents blocking on second grab)
+                if self._stop_event.is_set():
                     break
-                continue
-            
-            ret, frame = self.left_cap.retrieve()
+                
+                if not cap.grab():
+                    if self._stop_event.wait(timeout=0.001):
+                        break
+                    continue
+                
+                ret, frame = cap.retrieve()
+            except Exception:
+                # Camera was released by stop() - exit gracefully
+                break
             if not ret or frame is None:
                 if self._stop_event.wait(timeout=0.001):
                     break
@@ -847,13 +853,13 @@ class DualCameraManager:
         last_gc = time.time()
         
         while self.running and not self._stop_event.is_set():
-            if not self.right_cap or not self.right_cap.isOpened():
-                # Use event wait for faster response to stop signal
+            # Local reference - safe even if stop() sets self.right_cap = None
+            cap = self.right_cap
+            if not cap or not cap.isOpened():
                 if self._stop_event.wait(timeout=0.01):
                     break
                 continue
             
-            # Quick check for stop signal
             if self._stop_event.is_set():
                 break
             
@@ -864,17 +870,23 @@ class DualCameraManager:
                 last_gc = current_time
                 print(f"🗑️ Blindspot Right: GC performed (frame {frame_counter})")
             
-            # SMOOTH APPROACH: Always grab twice - first discards buffered, second is fresh
-            # This prevents lag WITHOUT causing stutter
-            self.right_cap.grab()  # Discard potentially stale frame
-            
-            # Now grab and retrieve the fresh frame
-            if not self.right_cap.grab():
-                if self._stop_event.wait(timeout=0.001):
+            # Grab frames using local cap ref (safe if stop() releases camera mid-loop)
+            try:
+                cap.grab()  # Discard potentially stale frame
+                
+                # Quick stop check between grabs (prevents blocking on second grab)
+                if self._stop_event.is_set():
                     break
-                continue
-            
-            ret, frame = self.right_cap.retrieve()
+                
+                if not cap.grab():
+                    if self._stop_event.wait(timeout=0.001):
+                        break
+                    continue
+                
+                ret, frame = cap.retrieve()
+            except Exception:
+                # Camera was released by stop() - exit gracefully
+                break
             if not ret or frame is None:
                 if self._stop_event.wait(timeout=0.001):
                     break
@@ -1104,20 +1116,15 @@ class DualCameraManager:
             return bool(self.right_danger)
     
     def stop(self):
-        """Stop dual camera blind spot detection - ROBUST cleanup for Jetson"""
+        """Stop dual camera blind spot detection - FAST cleanup for camera switching"""
         print("🛑 Stopping blind spot detection...")
         
-        # Signal threads to stop FIRST using both mechanisms for reliability
+        # PHASE 1: Signal threads to stop immediately
         self.running = False
         self.active = False
-        self._stop_event.set()  # Signal threads via event (faster response)
+        self._stop_event.set()
         
-        # Import camera manager for proper cleanup
         from app.services.camera_manager import force_release_camera, release_camera_lock
-        
-        # Wait for threads to notice the stop signal and exit gracefully
-        # Longer timeout on Jetson due to potential blocking in camera reads
-        thread_timeout = 2.0 if self.is_jetson else 1.0
         
         threads = [
             ('left_video', self.left_video_thread),
@@ -1126,30 +1133,17 @@ class DualCameraManager:
             ('right_ai', self.right_ai_thread)
         ]
         
-        # First pass: try to join all threads gracefully
+        # PHASE 2: Quick wait - give threads a short chance to exit on their own
+        # Shared deadline of 1 second total (NOT per-thread) to keep stop fast
+        deadline = time.time() + 1.0
         for name, thread in threads:
             if thread is not None and thread.is_alive():
-                thread.join(timeout=thread_timeout)
-                if thread.is_alive():
-                    print(f"⚠️ Thread {name} did not stop after {thread_timeout}s, continuing cleanup...")
+                remaining = max(0.05, deadline - time.time())
+                thread.join(timeout=remaining)
         
-        # Second pass: check again after a small delay (threads may still be exiting)
-        time.sleep(0.1)
-        for name, thread in threads:
-            if thread is not None and thread.is_alive():
-                # Final attempt with shorter timeout
-                thread.join(timeout=0.5)
-                if thread.is_alive():
-                    print(f"⚠️ Thread {name} still running - will be abandoned (daemon thread)")
-        
-        # Clear threads references
-        self.left_video_thread = None
-        self.left_ai_thread = None
-        self.right_video_thread = None
-        self.right_ai_thread = None
-        
-        # Release cameras with proper Jetson cleanup
-        # IMPORTANT: Check if cameras are same object BEFORE releasing
+        # PHASE 3: Release cameras NOW to unblock any threads stuck in cap.grab()
+        # After long sessions, camera reads can block on Jetson - releasing the
+        # capture object causes grab() to fail/return, which unblocks the thread
         same_camera = (self.right_cap is not None and self.left_cap is not None 
                        and self.right_cap is self.left_cap)
         
@@ -1158,9 +1152,21 @@ class DualCameraManager:
             self.left_cap = None
         
         if self.right_cap and not same_camera:
-            # Only release right if it's a different camera
             force_release_camera(self.right_cap, "blindspot-right")
         self.right_cap = None
+        
+        # PHASE 4: Brief wait for threads to notice camera release and exit
+        for name, thread in threads:
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=0.3)
+                if thread.is_alive():
+                    print(f"⚠️ Thread {name} abandoned (daemon thread)")
+        
+        # Clear thread references
+        self.left_video_thread = None
+        self.left_ai_thread = None
+        self.right_video_thread = None
+        self.right_ai_thread = None
         
         # Release camera lock
         release_camera_lock("blindspot")
@@ -1175,14 +1181,14 @@ class DualCameraManager:
             self.right_encoded = None
             self.right_danger = False
         
-        # Force garbage collection on Jetson
+        # Cleanup
         gc.collect()
         if self.is_jetson and torch.cuda.is_available():
             torch.cuda.empty_cache()
         
-        # Additional delay on Jetson for camera driver to fully release
+        # Small delay for camera driver on Jetson
         if self.is_jetson:
-            time.sleep(0.3)  # Increased delay for dual cameras
+            time.sleep(0.2)
         
         print("✓ Blind spot detection stopped")
     

@@ -5,6 +5,7 @@ import threading
 # Global dual camera manager instance
 camera_manager = None
 _operation_lock = threading.Lock()  # Prevent concurrent start/stop operations
+_generation_id = 0  # Incremented on each start - stale MJPEG stream generators check this to exit
 
 
 def initialize_cameras(left_cam_id=0, right_cam_id=1, camera_mode='left'):
@@ -17,10 +18,10 @@ def initialize_cameras(left_cam_id=0, right_cam_id=1, camera_mode='left'):
 
 def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
     """Start the blind spot detection with single or dual camera mode"""
-    global camera_manager
+    global camera_manager, _generation_id
     
-    # Prevent concurrent start/stop operations - wait up to 3 seconds
-    if not _operation_lock.acquire(blocking=True, timeout=3.0):
+    # Prevent concurrent start/stop operations - wait up to 5 seconds
+    if not _operation_lock.acquire(blocking=True, timeout=5.0):
         return {'status': 'error', 'message': 'Operation in progress (cleanup taking longer than expected). Please retry in a few seconds.'}, 409
     
     try:
@@ -41,13 +42,14 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
             return {'status': 'error', 'message': 'Failed to acquire camera lock (another service is using cameras)'}, 500
         
         # JETSON: Wait for cameras to be fully released by previous service
-        time.sleep(0.8)
+        time.sleep(0.3)
         
         # Load detector model first (singleton, fast if already loaded)
         from app.services.blindspot_detector import get_global_detector
         get_global_detector()
         
         if manager.start():
+            _generation_id += 1  # Invalidate any stale MJPEG stream generators
             return {'status': 'success', 'message': 'Detection started'}
         else:
             # IMPORTANT: Release lock if start failed
@@ -73,33 +75,31 @@ def stop_detection():
     import gc
     import torch
     
-    # Prevent concurrent start/stop operations - wait up to 3 seconds
-    if not _operation_lock.acquire(blocking=True, timeout=3.0):
-        # If we can't get the lock, someone else is cleaning up
-        # Force cleanup if camera_manager exists (safety fallback)
+    # Prevent concurrent start/stop operations - wait up to 5 seconds
+    if not _operation_lock.acquire(blocking=True, timeout=5.0):
+        # Lock busy - someone else is cleaning up
+        # Force-signal the manager to stop immediately (non-blocking, safe without lock)
         if camera_manager is not None:
-            print("⚠️ CLEANUP: Lock busy, forcing cleanup...")
+            print("⚠️ CLEANUP: Lock busy, force-signaling stop...")
             try:
-                camera_manager.stop()
-                camera_manager = None
+                camera_manager.running = False
+                camera_manager.active = False
+                camera_manager._stop_event.set()
             except Exception as e:
-                print(f"❌ CLEANUP: Forced cleanup failed: {e}")
+                print(f"❌ CLEANUP: Force-signal failed: {e}")
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
         if camera_manager is not None:
-            print("🧹 CLEANUP: Stopping blindspot detection with aggressive cleanup...")
+            print("🧹 CLEANUP: Stopping blindspot detection...")
             camera_manager.stop()  # This handles camera release and lock release internally
             camera_manager = None  # Reset for fresh initialization on next start
             
             # JETSON: Clear CUDA cache if available
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-                torch.cuda.synchronize()
             
-            # JETSON: Aggressive garbage collection (3 passes)
-            for i in range(3):
-                gc.collect()
+            gc.collect()
             
             print("✅ CLEANUP: Blindspot cleanup complete")
             return {'status': 'success', 'message': 'Detection stopped'}
@@ -139,6 +139,10 @@ def generate_left_frames():
     if camera_manager is None or not camera_manager.is_active():
         return
     
+    # Capture references at start - exit if they change (camera switch happened)
+    my_generation = _generation_id
+    my_manager = camera_manager
+    
     consecutive_failures = 0
     max_failures = 30  # After ~1 second of failures, exit gracefully
     last_frame_time = time.time()
@@ -146,8 +150,10 @@ def generate_left_frames():
     
     while True:
         try:
-            # Check if manager is still active (quick exit on stop)
-            if camera_manager is None or not camera_manager.is_active():
+            # Exit immediately if a new session started (camera switch) or manager stopped
+            if _generation_id != my_generation:
+                break
+            if camera_manager is not my_manager or my_manager is None or not my_manager.is_active():
                 break
             
             # Check for frame timeout (feed stuck)
@@ -155,7 +161,7 @@ def generate_left_frames():
                 print("⚠️ Blindspot left feed timeout - no new frames")
                 break
                 
-            frame_bytes = camera_manager.get_left_frame()
+            frame_bytes = my_manager.get_left_frame()
             if frame_bytes is None:
                 consecutive_failures += 1
                 if consecutive_failures > max_failures:
@@ -185,6 +191,10 @@ def generate_right_frames():
     if camera_manager is None or not camera_manager.is_active():
         return
     
+    # Capture references at start - exit if they change (camera switch happened)
+    my_generation = _generation_id
+    my_manager = camera_manager
+    
     consecutive_failures = 0
     max_failures = 30  # After ~1 second of failures, exit gracefully
     last_frame_time = time.time()
@@ -192,8 +202,10 @@ def generate_right_frames():
     
     while True:
         try:
-            # Check if manager is still active (quick exit on stop)
-            if camera_manager is None or not camera_manager.is_active():
+            # Exit immediately if a new session started (camera switch) or manager stopped
+            if _generation_id != my_generation:
+                break
+            if camera_manager is not my_manager or my_manager is None or not my_manager.is_active():
                 break
             
             # Check for frame timeout (feed stuck)
@@ -201,7 +213,7 @@ def generate_right_frames():
                 print("⚠️ Blindspot right feed timeout - no new frames")
                 break
                 
-            frame_bytes = camera_manager.get_right_frame()
+            frame_bytes = my_manager.get_right_frame()
             if frame_bytes is None:
                 consecutive_failures += 1
                 if consecutive_failures > max_failures:

@@ -112,7 +112,6 @@ const BlindSpotDetector = ({ onBack }) => {
 
   const stopDetection = async () => {
     // Clear image sources FIRST to release browser HTTP connections
-    // This prevents browser hang on Jetson when switching tabs
     if (leftImgRef.current) {
       leftImgRef.current.src = '';
     }
@@ -120,54 +119,109 @@ const BlindSpotDetector = ({ onBack }) => {
       rightImgRef.current.src = '';
     }
     
-    // Small delay to ensure browser releases connections
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // Wait for browser to release MJPEG stream connections
+    await new Promise(resolve => setTimeout(resolve, 200));
     
     try {
+      // Timeout the stop request to prevent hanging after long sessions
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      
       await fetch(`${API_URL}/stop`, {
         method: 'POST',
+        signal: controller.signal,
       });
-      setIsActive(false);
-      setLeftDanger(false);
-      setRightDanger(false);
+      clearTimeout(timeout);
     } catch (err) {
-      console.error('Error stopping detection:', err);
+      console.warn('Stop request failed/timed out:', err.message);
     }
+    
+    setIsActive(false);
+    setLeftDanger(false);
+    setRightDanger(false);
   };
 
-  // Handle view mode change - switch camera on backend
+  // Handle view mode change - switch camera on backend with robust stop/start
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode) return; // No change needed
     
     setViewMode(newMode);
     setLoading(true);
+    setError(null);
     setLoadingMessage('Switching camera...');
     
-    // Clear both feeds
+    // Clear both feeds FIRST to release browser MJPEG stream connections
     if (leftImgRef.current) leftImgRef.current.src = '';
     if (rightImgRef.current) rightImgRef.current.src = '';
     
+    // Wait for browser to close MJPEG connections
+    await new Promise(resolve => setTimeout(resolve, 200));
+    
     try {
-      // Stop current detection
-      await fetch(`${API_URL}/stop`, { method: 'POST' });
+      // Stop with timeout - don't hang forever if backend is slow after long session
+      const stopController = new AbortController();
+      const stopTimeout = setTimeout(() => stopController.abort(), 5000);
+      
+      try {
+        await fetch(`${API_URL}/stop`, { 
+          method: 'POST',
+          signal: stopController.signal 
+        });
+      } catch (stopErr) {
+        console.warn('Stop request failed/timed out, proceeding with start:', stopErr.message);
+      } finally {
+        clearTimeout(stopTimeout);
+      }
+      
+      // Wait for cameras to release on Jetson
       await new Promise(resolve => setTimeout(resolve, 300));
       
-      // Start with new camera mode
-      const response = await fetch(`${API_URL}/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ camera: newMode })
-      });
-      const data = await response.json();
+      // Start with retries - backend may need extra time to finish cleanup
+      let started = false;
+      const maxRetries = 3;
       
-      if (data.status === 'success') {
-        setFeedKey(Date.now());
-        setLoading(false);
-      } else {
-        setError(data.message || 'Failed to switch camera');
-        setLoading(false);
+      for (let attempt = 0; attempt < maxRetries && !started; attempt++) {
+        if (!isMountedRef.current) return;
+        
+        if (attempt > 0) {
+          setLoadingMessage(`Retrying camera switch (${attempt + 1}/${maxRetries})...`);
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        
+        try {
+          const response = await fetch(`${API_URL}/start`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ camera: newMode })
+          });
+          const data = await response.json();
+          
+          if (data.status === 'success') {
+            if (!isMountedRef.current) return;
+            setFeedKey(Date.now());
+            setLoading(false);
+            started = true;
+          } else if (response.status === 409) {
+            // Operation in progress (cleanup still running) - retry after delay
+            console.warn(`Start attempt ${attempt + 1} got 409, retrying...`);
+            continue;
+          } else {
+            if (!isMountedRef.current) return;
+            setError(data.message || 'Failed to switch camera');
+            setLoading(false);
+            return; // Don't retry on non-recoverable errors
+          }
+        } catch (startErr) {
+          console.warn(`Start attempt ${attempt + 1} failed:`, startErr.message);
+          if (attempt === maxRetries - 1) {
+            if (!isMountedRef.current) return;
+            setError('Failed to switch camera. Please try again.');
+            setLoading(false);
+          }
+        }
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
       setError('Error switching camera');
       setLoading(false);
     }

@@ -1137,15 +1137,16 @@ class DualCameraManager:
     
     def _top_video_loop(self):
         """Video streaming loop for top camera"""
-        if not self.top_cap or not self.top_cap.isOpened():
-            return
-        
         frame_counter = 0
         last_gc = time.time()
         
         while self.is_running and not self._stop_event.is_set():
-            if not self.top_cap or not self.top_cap.isOpened():
-                break
+            # Local reference - safe even if stop() sets self.top_cap = None
+            cap = self.top_cap
+            if not cap or not cap.isOpened():
+                if self._stop_event.wait(timeout=0.01):
+                    break
+                continue
             
             # Garbage collection
             current_time = time.time()
@@ -1155,14 +1156,18 @@ class DualCameraManager:
                     torch.cuda.empty_cache()
                 last_gc = current_time
             
-            # Grab fresh frame
-            self.top_cap.grab()
-            if not self.top_cap.grab():
-                if self._stop_event.wait(timeout=0.001):
+            # Grab frames using local cap ref (safe if stop() releases camera)
+            try:
+                cap.grab()
+                if self._stop_event.is_set():
                     break
-                continue
-            
-            ret, frame = self.top_cap.retrieve()
+                if not cap.grab():
+                    if self._stop_event.wait(timeout=0.001):
+                        break
+                    continue
+                ret, frame = cap.retrieve()
+            except Exception:
+                break
             if not ret or frame is None:
                 if self._stop_event.wait(timeout=0.001):
                     break
@@ -1212,15 +1217,16 @@ class DualCameraManager:
     
     def _bottom_video_loop(self):
         """Video streaming loop for bottom camera"""
-        if not self.bottom_cap or not self.bottom_cap.isOpened():
-            return
-        
         frame_counter = 0
         last_gc = time.time()
         
         while self.is_running and not self._stop_event.is_set():
-            if not self.bottom_cap or not self.bottom_cap.isOpened():
-                break
+            # Local reference - safe even if stop() sets self.bottom_cap = None
+            cap = self.bottom_cap
+            if not cap or not cap.isOpened():
+                if self._stop_event.wait(timeout=0.01):
+                    break
+                continue
             
             # Garbage collection
             current_time = time.time()
@@ -1230,14 +1236,18 @@ class DualCameraManager:
                     torch.cuda.empty_cache()
                 last_gc = current_time
             
-            # Grab fresh frame
-            self.bottom_cap.grab()
-            if not self.bottom_cap.grab():
-                if self._stop_event.wait(timeout=0.001):
+            # Grab frames using local cap ref (safe if stop() releases camera)
+            try:
+                cap.grab()
+                if self._stop_event.is_set():
                     break
-                continue
-            
-            ret, frame = self.bottom_cap.retrieve()
+                if not cap.grab():
+                    if self._stop_event.wait(timeout=0.001):
+                        break
+                    continue
+                ret, frame = cap.retrieve()
+            except Exception:
+                break
             if not ret or frame is None:
                 if self._stop_event.wait(timeout=0.001):
                     break
@@ -1474,16 +1484,15 @@ class DualCameraManager:
             return self.bottom_pothole_detected
     
     def stop(self):
-        """Stop all threads and release cameras"""
+        """Stop all threads and release cameras - FAST for camera switching"""
         print("🛑 Stopping dual camera pothole detection...")
         
+        # PHASE 1: Signal threads to stop
         self.is_running = False
         self._stop_event.set()
         
         from app.services.camera_manager import force_release_camera, release_camera_lock
         
-        # Wait for threads
-        thread_timeout = 2.0 if self.is_jetson else 1.0
         threads = [
             ('top_video', self._top_video_thread),
             ('bottom_video', self._bottom_video_thread),
@@ -1491,19 +1500,14 @@ class DualCameraManager:
             ('bottom_ai', self._bottom_ai_thread)
         ]
         
+        # PHASE 2: Quick wait with shared 1s deadline
+        deadline = time.time() + 1.0
         for name, thread in threads:
             if thread is not None and thread.is_alive():
-                thread.join(timeout=thread_timeout)
-                if thread.is_alive():
-                    print(f"⚠️ {name} thread did not stop")
+                remaining = max(0.05, deadline - time.time())
+                thread.join(timeout=remaining)
         
-        # Clear thread references
-        self._top_video_thread = None
-        self._bottom_video_thread = None
-        self._top_ai_thread = None
-        self._bottom_ai_thread = None
-        
-        # Release cameras
+        # PHASE 3: Release cameras to unblock stuck threads
         if self.top_cap is not None:
             force_release_camera(self.top_cap, "pothole_top")
             self.top_cap = None
@@ -1511,6 +1515,19 @@ class DualCameraManager:
         if self.bottom_cap is not None:
             force_release_camera(self.bottom_cap, "pothole_bottom")
             self.bottom_cap = None
+        
+        # PHASE 4: Brief final join for threads that were stuck on cap.grab()
+        for name, thread in threads:
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=0.3)
+                if thread.is_alive():
+                    print(f"⚠️ {name} thread abandoned (daemon)")
+        
+        # Clear thread references
+        self._top_video_thread = None
+        self._bottom_video_thread = None
+        self._top_ai_thread = None
+        self._bottom_ai_thread = None
         
         # Release lock
         release_camera_lock("pothole")
@@ -1533,7 +1550,7 @@ class DualCameraManager:
         self.top_is_currently_detecting = False
         self.bottom_is_currently_detecting = False
         
-        # Garbage collection
+        # Cleanup
         gc.collect()
         if hasattr(self.detector, 'device') and self.detector.device == 'cuda':
             torch.cuda.empty_cache()

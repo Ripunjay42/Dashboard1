@@ -8,6 +8,7 @@ video_manager = None
 # Global dual camera manager instance
 camera_manager = None
 _operation_lock = threading.Lock()  # Prevent concurrent start/stop operations
+_generation_id = 0  # Incremented on each start - stale MJPEG generators exit when this changes
 
 
 def initialize_cameras(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
@@ -20,10 +21,10 @@ def initialize_cameras(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
 
 def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
     """Start the pothole detection with single or dual camera mode"""
-    global camera_manager
+    global camera_manager, _generation_id
     
     # Prevent concurrent start/stop operations with timeout
-    if not _operation_lock.acquire(blocking=True, timeout=3.0):
+    if not _operation_lock.acquire(blocking=True, timeout=5.0):
         print("❌ Could not acquire lock within timeout")
         return {'status': 'error', 'message': 'System busy, please try again in a moment'}, 409
     
@@ -49,9 +50,10 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
             return {'status': 'success', 'message': 'Detection already running'}
         
         # JETSON: Small delay after previous cleanup to ensure camera release
-        time.sleep(0.5)
+        time.sleep(0.3)
         
         if manager.start():
+            _generation_id += 1  # Invalidate stale MJPEG generators
             print(f"✓ Pothole detection started in {camera_mode} mode")
             return {'status': 'success', 'message': f'Detection started in {camera_mode} mode'}
         else:
@@ -75,22 +77,17 @@ def stop_detection():
     print("🛑 Stopping pothole detection...")
     
     # Prevent concurrent start/stop operations with timeout
-    if not _operation_lock.acquire(blocking=True, timeout=3.0):
-        print("⚠️ Could not acquire lock for stop, attempting forced cleanup...")
-        # Force cleanup even without lock
-        if camera_manager is not None:
-            try:
-                camera_manager.stop()
-                camera_manager = None
-            except:
-                pass
-        if video_manager is not None:
-            try:
-                video_manager.stop()
-                video_manager = None
-            except:
-                pass
-        return {'status': 'success', 'message': 'Stop operation completed (forced)'}
+    if not _operation_lock.acquire(blocking=True, timeout=5.0):
+        print("⚠️ Could not acquire lock for stop, force-signaling...")
+        # Force-signal stop (non-blocking, safe without lock)
+        for mgr in [camera_manager, video_manager]:
+            if mgr is not None:
+                try:
+                    mgr.is_running = False
+                    mgr._stop_event.set()
+                except:
+                    pass
+        return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
         # Stop dual camera manager if active
@@ -123,11 +120,8 @@ def stop_detection():
         # JETSON: Clear CUDA cache if available
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-            torch.cuda.synchronize()
         
-        # JETSON: Aggressive garbage collection (3 passes)
-        for i in range(3):
-            gc.collect()
+        gc.collect()
         
         print("✅ Pothole cleanup complete")
         return {'status': 'success', 'message': 'Detection stopped'}
@@ -229,19 +223,24 @@ def generate_top_frames():
     if camera_manager is None or not camera_manager.is_active():
         return
     
+    my_generation = _generation_id
+    my_manager = camera_manager
+    
     consecutive_failures = 0
     max_failures = 30
     last_frame_time = time.time()
     frame_timeout = 5.0
     
     while True:
-        if camera_manager is None or not camera_manager.is_active():
+        if _generation_id != my_generation:
+            break
+        if camera_manager is not my_manager or my_manager is None or not my_manager.is_active():
             break
         
         if time.time() - last_frame_time > frame_timeout:
             break
         
-        frame_bytes = camera_manager.get_top_encoded_frame()
+        frame_bytes = my_manager.get_top_encoded_frame()
         
         if frame_bytes is None:
             consecutive_failures += 1
@@ -265,19 +264,24 @@ def generate_bottom_frames():
     if camera_manager is None or not camera_manager.is_active():
         return
     
+    my_generation = _generation_id
+    my_manager = camera_manager
+    
     consecutive_failures = 0
     max_failures = 30
     last_frame_time = time.time()
     frame_timeout = 5.0
     
     while True:
-        if camera_manager is None or not camera_manager.is_active():
+        if _generation_id != my_generation:
+            break
+        if camera_manager is not my_manager or my_manager is None or not my_manager.is_active():
             break
         
         if time.time() - last_frame_time > frame_timeout:
             break
         
-        frame_bytes = camera_manager.get_bottom_encoded_frame()
+        frame_bytes = my_manager.get_bottom_encoded_frame()
         
         if frame_bytes is None:
             consecutive_failures += 1

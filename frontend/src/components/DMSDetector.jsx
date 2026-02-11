@@ -114,16 +114,20 @@ const DMSDetector = ({ onBack }) => {
     await new Promise(resolve => setTimeout(resolve, 100));
     
     try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
       await fetch(`${API_URL}/stop`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
       });
-      setIsActive(false);
-      setIsDrowsy(false);
-      setIsYawning(false);
+      clearTimeout(timeout);
     } catch (err) {
-      console.error('DMS stop error:', err);
+      console.warn('DMS stop timed out or failed:', err.message);
     }
+    setIsActive(false);
+    setIsDrowsy(false);
+    setIsYawning(false);
   };
 
   return (

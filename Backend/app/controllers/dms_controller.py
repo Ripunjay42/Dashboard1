@@ -5,6 +5,7 @@ import threading
 # Global DMS stream manager instance
 dms_manager = None
 _operation_lock = threading.Lock()  # Prevent concurrent start/stop operations
+_generation_id = 0  # Incremented on each start - stale MJPEG generators exit when this changes
 
 
 def initialize_stream(camera_id):
@@ -17,10 +18,10 @@ def initialize_stream(camera_id):
 
 def start_detection(camera_id):
     """Start the DMS detection stream"""
-    global dms_manager
+    global dms_manager, _generation_id
     
-    # Prevent concurrent start/stop operations - wait up to 3 seconds
-    if not _operation_lock.acquire(blocking=True, timeout=3.0):
+    # Prevent concurrent start/stop operations - wait up to 5 seconds
+    if not _operation_lock.acquire(blocking=True, timeout=5.0):
         return {'status': 'error', 'message': 'Operation in progress (cleanup taking longer than expected). Please retry in a few seconds.'}, 409
     
     try:
@@ -35,9 +36,10 @@ def start_detection(camera_id):
             return {'status': 'success', 'message': 'DMS already running'}
         
         # JETSON: Small delay after previous cleanup to ensure camera release
-        time.sleep(0.5)
+        time.sleep(0.3)
         
         if manager.start():
+            _generation_id += 1  # Invalidate stale MJPEG generators
             return {'status': 'success', 'message': 'DMS detection started'}
         else:
             dms_manager = None
@@ -55,33 +57,29 @@ def stop_detection():
     import gc
     import torch
     
-    # Prevent concurrent start/stop operations - wait up to 3 seconds
-    if not _operation_lock.acquire(blocking=True, timeout=3.0):
-        # If we can't get the lock, someone else is cleaning up
-        # Force cleanup if dms_manager exists (safety fallback)
+    # Prevent concurrent start/stop operations - wait up to 5 seconds
+    if not _operation_lock.acquire(blocking=True, timeout=5.0):
+        # Force-signal stop (non-blocking, safe without lock)
         if dms_manager is not None:
-            print("⚠️ CLEANUP: Lock busy, forcing DMS cleanup...")
+            print("⚠️ CLEANUP: Lock busy, force-signaling DMS stop...")
             try:
-                dms_manager.stop()
-                dms_manager = None
+                dms_manager.is_running = False
+                dms_manager._stop_event.set()
             except Exception as e:
-                print(f"❌ CLEANUP: Forced DMS cleanup failed: {e}")
+                print(f"❌ CLEANUP: Force-signal failed: {e}")
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
         if dms_manager is not None:
-            print("🧹 CLEANUP: Stopping DMS detection with aggressive cleanup...")
-            dms_manager.stop()  # This handles camera release and lock release internally
-            dms_manager = None  # Reset for fresh initialization on next start
+            print("🧹 CLEANUP: Stopping DMS detection...")
+            dms_manager.stop()
+            dms_manager = None
             
             # JETSON: Clear CUDA cache if available
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-                torch.cuda.synchronize()
             
-            # JETSON: Aggressive garbage collection (3 passes)
-            for i in range(3):
-                gc.collect()
+            gc.collect()
             
             print("✅ CLEANUP: DMS cleanup complete")
             return {'status': 'success', 'message': 'Detection stopped'}
@@ -134,14 +132,19 @@ def generate_frames():
     if dms_manager is None or not dms_manager.is_active():
         return
     
+    my_generation = _generation_id
+    my_manager = dms_manager
+    
     consecutive_failures = 0
     max_failures = 30  # After ~1 second of failures, exit gracefully
     last_frame_time = time.time()
     frame_timeout = 5.0  # Exit if no new frame for 5 seconds
     
     while True:
-        # Check if manager is still active (quick exit on stop)
-        if dms_manager is None or not dms_manager.is_active():
+        # Exit immediately if a new session started or manager stopped
+        if _generation_id != my_generation:
+            break
+        if dms_manager is not my_manager or my_manager is None or not my_manager.is_active():
             break
         
         # Check for frame timeout (feed stuck)
@@ -149,17 +152,16 @@ def generate_frames():
             print("⚠️ DMS feed timeout - no new frames")
             break
             
-        frame_bytes = dms_manager.get_encoded_frame()
+        frame_bytes = my_manager.get_encoded_frame()
         if frame_bytes is None:
             consecutive_failures += 1
             if consecutive_failures > max_failures:
-                # Too many failures, exit to prevent browser hang
                 break
-            time.sleep(0.033)  # ~30fps rate limiting, prevents CPU spin
+            time.sleep(0.033)
             continue
         
-        consecutive_failures = 0  # Reset on success
-        last_frame_time = time.time()  # Update last frame time
+        consecutive_failures = 0
+        last_frame_time = time.time()
         
         yield (b'--frame\r\n'
                b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
