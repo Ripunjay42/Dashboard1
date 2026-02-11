@@ -404,66 +404,13 @@ class DualCameraManager:
                 return False
     
     def _get_jetson_camera_pipeline(self, camera_id=0):
-        """Get optimized camera pipeline for Jetson - V4L2 PRIORITIZED (TESTED & WORKING)"""
-        # Since diagnostic shows V4L2 works but GStreamer doesn't, prioritize V4L2
-        
-        # Priority 1: V4L2 Direct (TESTED - WORKS!)
-        # Priority 2: CAP_ANY (TESTED - WORKS!)
-        # Priority 3-6: GStreamer pipelines (if available)
-        # Priority 7: Direct index (last resort)
-        
-        # GStreamer pipelines (kept for future if GStreamer gets installed)
-        gst_csi = (
-            f"nvarguscamerasrc sensor-id={camera_id} ! "
-            "video/x-raw(memory:NVMM),width=640,height=480,framerate=30/1,format=NV12 ! "
-            "nvvidconv ! "
-            "video/x-raw,width=480,height=270,format=BGRx ! "
-            "videoconvert ! "
-            "video/x-raw,format=BGR ! "
-            "appsink drop=true max-buffers=1 sync=false"
-        )
-        
-        gst_usb_mjpeg_hw = (
-            f"v4l2src device=/dev/video{camera_id} ! "
-            "image/jpeg,width=640,height=480,framerate=30/1 ! "
-            "nvjpegdec ! "
-            "videoscale ! "
-            "video/x-raw,width=480,height=270 ! "
-            "videoconvert ! "
-            "video/x-raw,format=BGR ! "
-            "appsink drop=true max-buffers=1 sync=false"
-        )
-        
-        gst_usb_mjpeg_sw = (
-            f"v4l2src device=/dev/video{camera_id} ! "
-            "image/jpeg,width=640,height=480,framerate=30/1 ! "
-            "jpegdec ! "
-            "videoscale ! "
-            "video/x-raw,width=480,height=270 ! "
-            "videoconvert ! "
-            "video/x-raw,format=BGR ! "
-            "appsink drop=true max-buffers=1 sync=false"
-        )
-        
-        gst_usb_yuyv = (
-            f"v4l2src device=/dev/video{camera_id} ! "
-            "video/x-raw,format=YUY2,width=640,height=480,framerate=30/1 ! "
-            "videoscale ! "
-            "video/x-raw,width=480,height=270 ! "
-            "videoconvert ! "
-            "video/x-raw,format=BGR ! "
-            "appsink drop=true max-buffers=1 sync=false"
-        )
-        
-        # OPTIMIZED ORDER: V4L2 first (proven to work), then GStreamer
+        """Get optimized camera pipeline for Jetson - V4L2 only (proven on Orin Nano USB cameras)"""
+        # V4L2 is proven to work. GStreamer pipelines fail on this build
+        # and each failed attempt costs ~0.3s. Keep it lean for fast switching.
         return [
-            (camera_id, cv2.CAP_V4L2),               # Priority 1: V4L2 (WORKS!)
-            (camera_id, cv2.CAP_ANY),                # Priority 2: CAP_ANY (WORKS!)
-            (gst_csi, cv2.CAP_GSTREAMER),            # Priority 3: CSI camera
-            (gst_usb_mjpeg_hw, cv2.CAP_GSTREAMER),   # Priority 4: GStreamer MJPEG HW
-            (gst_usb_mjpeg_sw, cv2.CAP_GSTREAMER),   # Priority 5: GStreamer MJPEG SW
-            (gst_usb_yuyv, cv2.CAP_GSTREAMER),       # Priority 6: GStreamer YUYV
-            (camera_id, None)                        # Priority 7: Direct index
+            (camera_id, cv2.CAP_V4L2),    # V4L2 (proven on Orin Nano)
+            (camera_id, cv2.CAP_ANY),     # CAP_ANY backup
+            (camera_id, None)             # Direct index (last resort)
         ]
     
     def _detect_available_cameras(self):
@@ -1134,8 +1081,8 @@ class DualCameraManager:
         ]
         
         # PHASE 2: Quick wait - give threads a short chance to exit on their own
-        # Shared deadline of 1 second total (NOT per-thread) to keep stop fast
-        deadline = time.time() + 1.0
+        # Shared deadline of 0.5 second total (NOT per-thread) to keep stop fast
+        deadline = time.time() + 0.5
         for name, thread in threads:
             if thread is not None and thread.is_alive():
                 remaining = max(0.05, deadline - time.time())
@@ -1158,7 +1105,7 @@ class DualCameraManager:
         # PHASE 4: Brief wait for threads to notice camera release and exit
         for name, thread in threads:
             if thread is not None and thread.is_alive():
-                thread.join(timeout=0.3)
+                thread.join(timeout=0.15)
                 if thread.is_alive():
                     print(f"⚠️ Thread {name} abandoned (daemon thread)")
         
@@ -1188,7 +1135,7 @@ class DualCameraManager:
         
         # Small delay for camera driver on Jetson
         if self.is_jetson:
-            time.sleep(0.2)
+            time.sleep(0.1)
         
         print("✓ Blind spot detection stopped")
     

@@ -41,9 +41,6 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
             print("❌ Could not acquire camera lock - another service may be using the camera")
             return {'status': 'error', 'message': 'Failed to acquire camera lock (another service is using cameras)'}, 500
         
-        # JETSON: Wait for cameras to be fully released by previous service
-        time.sleep(0.3)
-        
         # Load detector model first (singleton, fast if already loaded)
         from app.services.blindspot_detector import get_global_detector
         get_global_detector()

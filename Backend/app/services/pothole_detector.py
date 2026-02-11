@@ -412,58 +412,12 @@ def get_camera_pipeline(camera_id=0):
         else:
             print("📹 Jetson Nano detected - Using optimized pipeline")
         
-        # Priority 1: V4L2 with MJPEG (TESTED & WORKING on your Jetson!)
-        # Since GStreamer is not available, prioritize V4L2 which works
-        
-        # Priority 2: CSI Camera (if available)
-        gst_csi = (
-            f"nvarguscamerasrc sensor-id={camera_id} ! "
-            "video/x-raw(memory:NVMM),width=640,height=480,framerate=30/1,format=NV12 ! "
-            "nvvidconv ! "
-            "video/x-raw,width=640,height=480,format=BGRx ! "
-            "videoconvert ! "
-            "video/x-raw,format=BGR ! "
-            "appsink drop=true max-buffers=1 sync=false"
-        )
-        
-        # Priority 3: GStreamer USB MJPEG (if GStreamer available)
-        gst_usb_mjpeg = (
-            f"v4l2src device=/dev/video{camera_id} ! "
-            "image/jpeg,width=640,height=480,framerate=30/1 ! "
-            "nvjpegdec ! "  # Hardware JPEG decode
-            "videoconvert ! "
-            "video/x-raw,format=BGR ! "
-            "appsink drop=true max-buffers=1 sync=false"
-        )
-        
-        # Priority 4: GStreamer Software JPEG
-        gst_usb_mjpeg_sw = (
-            f"v4l2src device=/dev/video{camera_id} ! "
-            "image/jpeg,width=640,height=480,framerate=30/1 ! "
-            "jpegdec ! "  # Software JPEG decode
-            "videoconvert ! "
-            "video/x-raw,format=BGR ! "
-            "appsink drop=true max-buffers=1 sync=false"
-        )
-        
-        # Priority 5: GStreamer YUYV
-        gst_usb_yuyv = (
-            f"v4l2src device=/dev/video{camera_id} ! "
-            "video/x-raw,format=YUY2,width=640,height=480,framerate=30/1 ! "
-            "videoconvert ! "
-            "video/x-raw,format=BGR ! "
-            "appsink drop=true max-buffers=1 sync=false"
-        )
-        
-        # OPTIMIZED: Try V4L2 first (proven to work), then GStreamer, then fallbacks
+        # OPTIMIZED: V4L2 is proven to work on Orin Nano USB cameras.
+        # GStreamer pipelines removed - they fail on this build and each costs 0.3s.
         return [
-            (camera_id, cv2.CAP_V4L2),      # Try V4L2 FIRST (works!)
-            (camera_id, cv2.CAP_ANY),       # CAP_ANY as backup
-            (gst_csi, cv2.CAP_GSTREAMER),   # CSI camera (if available)
-            (gst_usb_mjpeg, cv2.CAP_GSTREAMER),    # GStreamer MJPEG HW
-            (gst_usb_mjpeg_sw, cv2.CAP_GSTREAMER), # GStreamer MJPEG SW
-            (gst_usb_yuyv, cv2.CAP_GSTREAMER),     # GStreamer YUYV
-            (camera_id, None)               # Direct index (last resort)
+            (camera_id, cv2.CAP_V4L2),      # V4L2 FIRST (proven on Orin Nano)
+            (camera_id, cv2.CAP_ANY),        # CAP_ANY as backup
+            (camera_id, None)                # Direct index (last resort)
         ]
     
     elif system == "Linux":
@@ -614,7 +568,7 @@ class VideoStreamManager:
         from app.services.camera_manager import acquire_camera_lock, release_camera_lock
         
         # Acquire camera lock before opening
-        if not acquire_camera_lock("pothole", timeout=3.0):
+        if not acquire_camera_lock("pothole", timeout=5.0):
             print("❌ Could not acquire camera lock - another service may be using the camera")
             return False
         
@@ -1016,7 +970,7 @@ class DualCameraManager:
         from app.services.camera_manager import acquire_camera_lock
         
         # Acquire camera lock
-        if not acquire_camera_lock("pothole", timeout=3.0):
+        if not acquire_camera_lock("pothole", timeout=5.0):
             print("❌ Could not acquire camera lock")
             return False
         
@@ -1066,16 +1020,15 @@ class DualCameraManager:
                         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
                     except:
                         pass
-                    time.sleep(0.3)
                 
-                # Test read
+                # Test read (keep attempts low to avoid blocking on flaky camera)
                 success = False
-                for attempt in range(5):
+                for attempt in range(3):
                     ret, frame = cap.read()
                     if ret and frame is not None and frame.size > 0:
                         success = True
                         break
-                    time.sleep(0.2)
+                    time.sleep(0.1)
                 
                 if success:
                     if position == 'top':
@@ -1500,8 +1453,8 @@ class DualCameraManager:
             ('bottom_ai', self._bottom_ai_thread)
         ]
         
-        # PHASE 2: Quick wait with shared 1s deadline
-        deadline = time.time() + 1.0
+        # PHASE 2: Quick wait with shared 0.5s deadline
+        deadline = time.time() + 0.5
         for name, thread in threads:
             if thread is not None and thread.is_alive():
                 remaining = max(0.05, deadline - time.time())
@@ -1519,7 +1472,7 @@ class DualCameraManager:
         # PHASE 4: Brief final join for threads that were stuck on cap.grab()
         for name, thread in threads:
             if thread is not None and thread.is_alive():
-                thread.join(timeout=0.3)
+                thread.join(timeout=0.15)
                 if thread.is_alive():
                     print(f"⚠️ {name} thread abandoned (daemon)")
         
@@ -1556,7 +1509,7 @@ class DualCameraManager:
             torch.cuda.empty_cache()
         
         if self.is_jetson:
-            time.sleep(0.2)
+            time.sleep(0.1)
         
         print("✓ Dual camera pothole detection stopped")
     

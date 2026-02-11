@@ -49,9 +49,6 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
             print("   Detection already running")
             return {'status': 'success', 'message': 'Detection already running'}
         
-        # JETSON: Small delay after previous cleanup to ensure camera release
-        time.sleep(0.3)
-        
         if manager.start():
             _generation_id += 1  # Invalidate stale MJPEG generators
             print(f"✓ Pothole detection started in {camera_mode} mode")
@@ -110,12 +107,9 @@ def stop_detection():
             video_manager = None
             print("   ✓ Single camera manager stopped")
         
-        # Unload pothole model from memory
-        try:
-            from app.services.pothole_detector import unload_global_detector
-            unload_global_detector()
-        except Exception as e:
-            print(f"   ⚠️ Error unloading model: {e}")
+        # NOTE: Do NOT unload the model here - it's cached as a singleton.
+        # Reloading the UNet model takes 5-10s on Jetson and kills view-switch speed.
+        # Model stays in memory for fast restart; freed on app shutdown.
         
         # JETSON: Clear CUDA cache if available
         if torch.cuda.is_available():

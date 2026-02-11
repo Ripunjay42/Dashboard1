@@ -323,15 +323,13 @@ class DMSStreamManager:
                 except:
                     pass
                 
-                time.sleep(0.3)
-                
-                # Test read
-                for attempt in range(5):
+                # Test read (keep attempts low to avoid blocking on flaky camera)
+                for attempt in range(3):
                     ret, frame = self.cap.read()
                     if ret and frame is not None:
                         print(f"   ✓ Camera opened in {time.time() - start_time:.2f}s")
                         return True
-                    time.sleep(0.2)
+                    time.sleep(0.1)
                 
                 self.cap.release()
                 
@@ -353,7 +351,7 @@ class DMSStreamManager:
         from app.services.camera_manager import acquire_camera_lock, release_camera_lock
         
         # Acquire camera lock before opening
-        if not acquire_camera_lock("dms", timeout=3.0):
+        if not acquire_camera_lock("dms", timeout=5.0):
             print("❌ Could not acquire camera lock - another service may be using the camera")
             return False
         
@@ -581,8 +579,8 @@ class DMSStreamManager:
             ('ai', self._ai_thread)
         ]
         
-        # PHASE 2: Quick wait with shared 1s deadline
-        deadline = time.time() + 1.0
+        # PHASE 2: Quick wait with shared 0.5s deadline
+        deadline = time.time() + 0.5
         for name, thread in threads:
             if thread is not None and thread.is_alive():
                 remaining = max(0.05, deadline - time.time())
@@ -596,7 +594,7 @@ class DMSStreamManager:
         # PHASE 4: Brief final join for threads that were stuck on cap.grab()
         for name, thread in threads:
             if thread is not None and thread.is_alive():
-                thread.join(timeout=0.3)
+                thread.join(timeout=0.15)
                 if thread.is_alive():
                     print(f"⚠️ DMS {name} thread abandoned (daemon)")
         
@@ -623,7 +621,7 @@ class DMSStreamManager:
         gc.collect()
         
         if self.is_jetson:
-            time.sleep(0.2)
+            time.sleep(0.1)
         
         print("✓ DMS detection stopped")
     

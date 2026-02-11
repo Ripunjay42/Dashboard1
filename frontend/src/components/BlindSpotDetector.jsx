@@ -119,9 +119,6 @@ const BlindSpotDetector = ({ onBack }) => {
       rightImgRef.current.src = '';
     }
     
-    // Wait for browser to release MJPEG stream connections
-    await new Promise(resolve => setTimeout(resolve, 200));
-    
     try {
       // Timeout the stop request to prevent hanging after long sessions
       const controller = new AbortController();
@@ -154,9 +151,6 @@ const BlindSpotDetector = ({ onBack }) => {
     if (leftImgRef.current) leftImgRef.current.src = '';
     if (rightImgRef.current) rightImgRef.current.src = '';
     
-    // Wait for browser to close MJPEG connections
-    await new Promise(resolve => setTimeout(resolve, 200));
-    
     try {
       // Stop with timeout - don't hang forever if backend is slow after long session
       const stopController = new AbortController();
@@ -173,9 +167,6 @@ const BlindSpotDetector = ({ onBack }) => {
         clearTimeout(stopTimeout);
       }
       
-      // Wait for cameras to release on Jetson
-      await new Promise(resolve => setTimeout(resolve, 300));
-      
       // Start with retries - backend may need extra time to finish cleanup
       let started = false;
       const maxRetries = 3;
@@ -185,7 +176,7 @@ const BlindSpotDetector = ({ onBack }) => {
         
         if (attempt > 0) {
           setLoadingMessage(`Retrying camera switch (${attempt + 1}/${maxRetries})...`);
-          await new Promise(resolve => setTimeout(resolve, 1000));
+          await new Promise(resolve => setTimeout(resolve, 300));
         }
         
         try {

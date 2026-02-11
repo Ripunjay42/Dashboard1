@@ -35,9 +35,6 @@ def start_detection(camera_id):
         if manager.is_active():
             return {'status': 'success', 'message': 'DMS already running'}
         
-        # JETSON: Small delay after previous cleanup to ensure camera release
-        time.sleep(0.3)
-        
         if manager.start():
             _generation_id += 1  # Invalidate stale MJPEG generators
             return {'status': 'success', 'message': 'DMS detection started'}

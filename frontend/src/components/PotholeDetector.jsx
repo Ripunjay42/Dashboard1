@@ -119,9 +119,6 @@ const PotholeDetector = ({ onBack }) => {
       bottomImgRef.current.src = '';
     }
     
-    // Small delay to ensure browser releases connections
-    await new Promise(resolve => setTimeout(resolve, 100));
-    
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
@@ -163,8 +160,6 @@ const PotholeDetector = ({ onBack }) => {
       }
       clearTimeout(stopTimeout);
       
-      await new Promise(resolve => setTimeout(resolve, 300)); // Wait for camera release
-      
       // Retry loop for start (camera may still be releasing)
       let lastError = null;
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -187,7 +182,7 @@ const PotholeDetector = ({ onBack }) => {
           // 409 = camera still busy, retry after short wait
           if (response.status === 409 && attempt < 2) {
             console.log(`Camera busy (attempt ${attempt + 1}), retrying...`);
-            await new Promise(resolve => setTimeout(resolve, 500));
+            await new Promise(resolve => setTimeout(resolve, 300));
             continue;
           }
           
@@ -195,7 +190,7 @@ const PotholeDetector = ({ onBack }) => {
         } catch (err) {
           lastError = err.message;
           if (attempt < 2) {
-            await new Promise(resolve => setTimeout(resolve, 500));
+            await new Promise(resolve => setTimeout(resolve, 300));
           }
         }
       }

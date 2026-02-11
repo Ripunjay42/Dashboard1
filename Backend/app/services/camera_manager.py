@@ -80,6 +80,8 @@ def release_camera_lock(service_name):
 def force_release_camera(cap, service_name="unknown"):
     """
     Force release a camera with proper cleanup for Jetson.
+    CRITICAL: Must NEVER block - uses timeout-protected release.
+    On stuck cameras, cap.grab()/cap.release() can block at the V4L2 kernel level.
     
     Args:
         cap: OpenCV VideoCapture object
@@ -91,24 +93,25 @@ def force_release_camera(cap, service_name="unknown"):
     if cap is None:
         return
     
-    try:
-        # Try to read any remaining frames to clear buffer
-        for _ in range(3):
-            cap.grab()
-    except:
-        pass
+    # DO NOT call cap.grab() here - if the camera is stuck, grab() will block
+    # indefinitely at the kernel level, which is exactly why we're force-releasing.
     
-    try:
-        cap.release()
-    except:
-        pass
+    # Release in a daemon thread with timeout (in case release() itself blocks
+    # due to V4L2 STREAMOFF ioctl hanging on a stuck USB camera)
+    def _do_release():
+        try:
+            cap.release()
+        except Exception:
+            pass
     
-    # Force garbage collection on Jetson
-    if IS_JETSON:
-        gc.collect()
-        time.sleep(0.05)  # Small delay for camera driver to fully release
+    release_thread = threading.Thread(target=_do_release, daemon=True)
+    release_thread.start()
+    release_thread.join(timeout=1.0)
     
-    print(f"📷 Camera released by: {service_name}")
+    if release_thread.is_alive():
+        print(f"⚠️ Camera release timed out for {service_name} - abandoned (daemon thread)")
+    else:
+        print(f"📷 Camera released by: {service_name}")
 
 
 def wait_for_camera_ready(camera_id, max_wait=2.0):
