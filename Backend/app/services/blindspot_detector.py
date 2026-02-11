@@ -504,6 +504,8 @@ class DualCameraManager:
     
     def _open_cameras(self):
         """Open cameras based on camera_mode: 'left', 'right', or 'both'"""
+        from app.services.camera_manager import timeout_read
+        
         # Check if required cameras are already open
         if self.camera_mode == 'left':
             if self.left_cap is not None and self.left_cap.isOpened():
@@ -536,7 +538,7 @@ class DualCameraManager:
                         else:
                             self.left_cap = cv2.VideoCapture(pipeline, backend_type)
                         if self.left_cap.isOpened():
-                            ret, frame = self.left_cap.read()
+                            ret, frame = timeout_read(self.left_cap, timeout=3.0)
                             if ret and frame is not None:
                                 print(f"   ✓ Left camera opened successfully")
                                 break
@@ -560,7 +562,7 @@ class DualCameraManager:
                         else:
                             self.right_cap = cv2.VideoCapture(pipeline, backend_type)
                         if self.right_cap.isOpened():
-                            ret, frame = self.right_cap.read()
+                            ret, frame = timeout_read(self.right_cap, timeout=3.0)
                             if ret and frame is not None:
                                 print(f"   ✓ Right camera opened successfully")
                                 break
@@ -585,7 +587,7 @@ class DualCameraManager:
                         else:
                             self.left_cap = cv2.VideoCapture(pipeline, backend_type)
                         if self.left_cap.isOpened():
-                            ret, frame = self.left_cap.read()
+                            ret, frame = timeout_read(self.left_cap, timeout=3.0)
                             if ret and frame is not None:
                                 print(f"   ✓ Left camera opened")
                                 break
@@ -602,7 +604,7 @@ class DualCameraManager:
                         else:
                             self.right_cap = cv2.VideoCapture(pipeline, backend_type)
                         if self.right_cap.isOpened():
-                            ret, frame = self.right_cap.read()
+                            ret, frame = timeout_read(self.right_cap, timeout=3.0)
                             if ret and frame is not None:
                                 print(f"   ✓ Right camera opened")
                                 break
@@ -1073,60 +1075,66 @@ class DualCameraManager:
         
         from app.services.camera_manager import force_release_camera, release_camera_lock
         
-        threads = [
-            ('left_video', self.left_video_thread),
-            ('left_ai', self.left_ai_thread),
-            ('right_video', self.right_video_thread),
-            ('right_ai', self.right_ai_thread)
-        ]
+        try:
+            threads = [
+                ('left_video', self.left_video_thread),
+                ('left_ai', self.left_ai_thread),
+                ('right_video', self.right_video_thread),
+                ('right_ai', self.right_ai_thread)
+            ]
+            
+            # PHASE 2: Quick wait - give threads a short chance to exit on their own
+            # Shared deadline of 0.5 second total (NOT per-thread) to keep stop fast
+            deadline = time.time() + 0.5
+            for name, thread in threads:
+                if thread is not None and thread.is_alive():
+                    remaining = max(0.05, deadline - time.time())
+                    thread.join(timeout=remaining)
+            
+            # PHASE 3: Release cameras NOW to unblock any threads stuck in cap.grab()
+            same_camera = (self.right_cap is not None and self.left_cap is not None 
+                           and self.right_cap is self.left_cap)
+            
+            if self.left_cap:
+                force_release_camera(self.left_cap, "blindspot-left")
+                self.left_cap = None
+            
+            if self.right_cap and not same_camera:
+                force_release_camera(self.right_cap, "blindspot-right")
+            self.right_cap = None
+            
+            # PHASE 4: Brief wait for threads to notice camera release and exit
+            for name, thread in threads:
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=0.15)
+                    if thread.is_alive():
+                        print(f"⚠️ Thread {name} abandoned (daemon thread)")
+            
+            # Clear thread references
+            self.left_video_thread = None
+            self.left_ai_thread = None
+            self.right_video_thread = None
+            self.right_ai_thread = None
         
-        # PHASE 2: Quick wait - give threads a short chance to exit on their own
-        # Shared deadline of 0.5 second total (NOT per-thread) to keep stop fast
-        deadline = time.time() + 0.5
-        for name, thread in threads:
-            if thread is not None and thread.is_alive():
-                remaining = max(0.05, deadline - time.time())
-                thread.join(timeout=remaining)
+        except Exception as e:
+            print(f"❌ Error during blindspot stop cleanup: {e}")
         
-        # PHASE 3: Release cameras NOW to unblock any threads stuck in cap.grab()
-        # After long sessions, camera reads can block on Jetson - releasing the
-        # capture object causes grab() to fail/return, which unblocks the thread
-        same_camera = (self.right_cap is not None and self.left_cap is not None 
-                       and self.right_cap is self.left_cap)
-        
-        if self.left_cap:
-            force_release_camera(self.left_cap, "blindspot-left")
-            self.left_cap = None
-        
-        if self.right_cap and not same_camera:
-            force_release_camera(self.right_cap, "blindspot-right")
-        self.right_cap = None
-        
-        # PHASE 4: Brief wait for threads to notice camera release and exit
-        for name, thread in threads:
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=0.15)
-                if thread.is_alive():
-                    print(f"⚠️ Thread {name} abandoned (daemon thread)")
-        
-        # Clear thread references
-        self.left_video_thread = None
-        self.left_ai_thread = None
-        self.right_video_thread = None
-        self.right_ai_thread = None
-        
-        # Release camera lock
-        release_camera_lock("blindspot")
+        finally:
+            # ALWAYS release camera lock, even if cleanup failed
+            release_camera_lock("blindspot")
         
         # Clear buffers
-        with self.left_lock:
-            self.left_latest_frame = None
-            self.left_encoded = None
-            self.left_danger = False
-        with self.right_lock:
-            self.right_latest_frame = None
-            self.right_encoded = None
-            self.right_danger = False
+        try:
+            with self.left_lock:
+                self.left_latest_frame = None
+                self.left_encoded = None
+                self.left_danger = False
+            with self.right_lock:
+                self.right_latest_frame = None
+                self.right_encoded = None
+                self.right_danger = False
+        except Exception:
+            pass
         
         # Cleanup
         gc.collect()

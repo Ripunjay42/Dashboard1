@@ -49,7 +49,34 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
             print("   Detection already running")
             return {'status': 'success', 'message': 'Detection already running'}
         
-        if manager.start():
+        # Run start() in a thread with timeout to prevent _operation_lock from being held forever
+        # if _open_cameras() hangs (e.g., old unreleased cap still holds V4L2 device)
+        start_result = [False]
+        start_error = [None]
+        def _do_start():
+            try:
+                start_result[0] = manager.start()
+            except Exception as e:
+                start_error[0] = e
+        
+        start_thread = threading.Thread(target=_do_start, daemon=True)
+        start_thread.start()
+        start_thread.join(timeout=10.0)  # 10s max for camera open
+        
+        if start_thread.is_alive():
+            print("❌ Camera start timed out (V4L2 device may be stuck)")
+            try:
+                manager.is_running = False
+                manager._stop_event.set()
+            except:
+                pass
+            camera_manager = None
+            return {'status': 'error', 'message': 'Camera start timed out - please try again'}, 500
+        
+        if start_error[0]:
+            raise start_error[0]
+        
+        if start_result[0]:
             _generation_id += 1  # Invalidate stale MJPEG generators
             print(f"✓ Pothole detection started in {camera_mode} mode")
             return {'status': 'success', 'message': f'Detection started in {camera_mode} mode'}

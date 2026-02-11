@@ -15,6 +15,7 @@ const BlindSpotDetector = ({ onBack }) => {
   const API_URL = 'http://localhost:5000/api/blindspot';
   const hasStartedRef = useRef(false);
   const isMountedRef = useRef(true); // Track if component is still mounted
+  const isSwitchingRef = useRef(false); // Prevent concurrent switch operations
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -141,6 +142,8 @@ const BlindSpotDetector = ({ onBack }) => {
   // Handle view mode change - switch camera on backend with robust stop/start
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode) return; // No change needed
+    if (isSwitchingRef.current) return; // Prevent concurrent switch operations
+    isSwitchingRef.current = true;
     
     setViewMode(newMode);
     setLoading(true);
@@ -180,11 +183,18 @@ const BlindSpotDetector = ({ onBack }) => {
         }
         
         try {
+          // Add timeout on start request too - prevents hanging if backend is stuck
+          const startController = new AbortController();
+          const startTimeout = setTimeout(() => startController.abort(), 12000);
+          
           const response = await fetch(`${API_URL}/start`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ camera: newMode })
+            body: JSON.stringify({ camera: newMode }),
+            signal: startController.signal
           });
+          clearTimeout(startTimeout);
+          
           const data = await response.json();
           
           if (data.status === 'success') {
@@ -215,6 +225,8 @@ const BlindSpotDetector = ({ onBack }) => {
       if (!isMountedRef.current) return;
       setError('Error switching camera');
       setLoading(false);
+    } finally {
+      isSwitchingRef.current = false;
     }
   };
 

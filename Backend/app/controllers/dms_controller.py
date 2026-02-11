@@ -69,8 +69,17 @@ def stop_detection():
     try:
         if dms_manager is not None:
             print("🧹 CLEANUP: Stopping DMS detection...")
-            dms_manager.stop()
-            dms_manager = None
+            try:
+                dms_manager.stop()
+            except Exception as e:
+                print(f"❌ Error during DMS stop: {e}")
+                # Force release camera lock in case stop() didn't reach it
+                try:
+                    from app.services.camera_manager import release_camera_lock
+                    release_camera_lock('dms')
+                except:
+                    pass
+            dms_manager = None  # ALWAYS reset for fresh initialization
             
             # JETSON: Clear CUDA cache if available
             if torch.cuda.is_available():

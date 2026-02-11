@@ -114,6 +114,35 @@ def force_release_camera(cap, service_name="unknown"):
         print(f"📷 Camera released by: {service_name}")
 
 
+def timeout_read(cap, timeout=3.0):
+    """
+    Read a frame from camera with timeout protection.
+    Prevents cap.read() from blocking forever when a V4L2 device is stuck
+    (e.g., old unreleased cap still holds STREAMON on the same device).
+    
+    Returns (ret, frame) tuple, with (False, None) on timeout.
+    """
+    result = [False, None]
+    
+    def _do_read():
+        try:
+            ret, frame = cap.read()
+            result[0] = ret
+            result[1] = frame
+        except Exception:
+            pass
+    
+    t = threading.Thread(target=_do_read, daemon=True)
+    t.start()
+    t.join(timeout=timeout)
+    
+    if t.is_alive():
+        print(f"⚠️ Camera test-read timed out after {timeout}s (device may be stuck)")
+        return False, None
+    
+    return result[0], result[1]
+
+
 def wait_for_camera_ready(camera_id, max_wait=2.0):
     """
     Wait for a camera to become available after another service released it.

@@ -45,7 +45,37 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
         from app.services.blindspot_detector import get_global_detector
         get_global_detector()
         
-        if manager.start():
+        # Run start() in a thread with timeout to prevent _operation_lock from being held forever
+        # if _open_cameras() hangs (e.g., old unreleased cap still holds V4L2 device)
+        start_result = [False]
+        start_error = [None]
+        def _do_start():
+            try:
+                start_result[0] = manager.start()
+            except Exception as e:
+                start_error[0] = e
+        
+        start_thread = threading.Thread(target=_do_start, daemon=True)
+        start_thread.start()
+        start_thread.join(timeout=10.0)  # 10s max for camera open
+        
+        if start_thread.is_alive():
+            # start() is stuck (camera open blocked) - abort
+            print("❌ Camera start timed out (V4L2 device may be stuck)")
+            try:
+                manager.running = False
+                manager.active = False
+                manager._stop_event.set()
+            except:
+                pass
+            release_camera_lock('blindspot')
+            camera_manager = None
+            return {'status': 'error', 'message': 'Camera start timed out - please try again'}, 500
+        
+        if start_error[0]:
+            raise start_error[0]
+        
+        if start_result[0]:
             _generation_id += 1  # Invalidate any stale MJPEG stream generators
             return {'status': 'success', 'message': 'Detection started'}
         else:
@@ -89,8 +119,17 @@ def stop_detection():
     try:
         if camera_manager is not None:
             print("🧹 CLEANUP: Stopping blindspot detection...")
-            camera_manager.stop()  # This handles camera release and lock release internally
-            camera_manager = None  # Reset for fresh initialization on next start
+            try:
+                camera_manager.stop()  # This handles camera release and lock release internally
+            except Exception as e:
+                print(f"❌ Error during blindspot stop: {e}")
+                # Force release camera lock in case stop() didn't reach it
+                try:
+                    from app.services.camera_manager import release_camera_lock
+                    release_camera_lock('blindspot')
+                except:
+                    pass
+            camera_manager = None  # ALWAYS reset for fresh initialization on next start
             
             # JETSON: Clear CUDA cache if available
             if torch.cuda.is_available():

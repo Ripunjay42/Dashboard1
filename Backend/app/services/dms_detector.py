@@ -289,6 +289,8 @@ class DMSStreamManager:
     
     def _open_camera(self):
         """Open camera with platform-specific optimizations"""
+        from app.services.camera_manager import timeout_read
+        
         if self.cap is not None and self.cap.isOpened():
             return True
         
@@ -323,9 +325,9 @@ class DMSStreamManager:
                 except:
                     pass
                 
-                # Test read (keep attempts low to avoid blocking on flaky camera)
+                # Test read with timeout (prevents blocking if old cap still holds device)
                 for attempt in range(3):
-                    ret, frame = self.cap.read()
+                    ret, frame = timeout_read(self.cap, timeout=3.0)
                     if ret and frame is not None:
                         print(f"   ✓ Camera opened in {time.time() - start_time:.2f}s")
                         return True
@@ -574,48 +576,56 @@ class DMSStreamManager:
         
         from app.services.camera_manager import force_release_camera, release_camera_lock
         
-        threads = [
-            ('video', self._video_thread),
-            ('ai', self._ai_thread)
-        ]
+        try:
+            threads = [
+                ('video', self._video_thread),
+                ('ai', self._ai_thread)
+            ]
+            
+            # PHASE 2: Quick wait with shared 0.5s deadline
+            deadline = time.time() + 0.5
+            for name, thread in threads:
+                if thread is not None and thread.is_alive():
+                    remaining = max(0.05, deadline - time.time())
+                    thread.join(timeout=remaining)
+            
+            # PHASE 3: Release camera to unblock stuck threads
+            if self.cap is not None:
+                force_release_camera(self.cap, "dms")
+                self.cap = None
+            
+            # PHASE 4: Brief final join for threads that were stuck on cap.grab()
+            for name, thread in threads:
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=0.15)
+                    if thread.is_alive():
+                        print(f"⚠️ DMS {name} thread abandoned (daemon)")
+            
+            # Clear thread references
+            self._video_thread = None
+            self._ai_thread = None
         
-        # PHASE 2: Quick wait with shared 0.5s deadline
-        deadline = time.time() + 0.5
-        for name, thread in threads:
-            if thread is not None and thread.is_alive():
-                remaining = max(0.05, deadline - time.time())
-                thread.join(timeout=remaining)
+        except Exception as e:
+            print(f"❌ Error during DMS stop cleanup: {e}")
         
-        # PHASE 3: Release camera to unblock stuck threads
-        if self.cap is not None:
-            force_release_camera(self.cap, "dms")
-            self.cap = None
-        
-        # PHASE 4: Brief final join for threads that were stuck on cap.grab()
-        for name, thread in threads:
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=0.15)
-                if thread.is_alive():
-                    print(f"⚠️ DMS {name} thread abandoned (daemon)")
-        
-        # Clear thread references
-        self._video_thread = None
-        self._ai_thread = None
-        
-        # Release camera lock
-        release_camera_lock("dms")
+        finally:
+            # ALWAYS release camera lock, even if cleanup failed
+            release_camera_lock("dms")
         
         # Clear all buffers
-        with self.lock:
-            self.encoded_frame = None
-            self.latest_frame = None
-            self.current_overlay = None
-            self.is_drowsy = False
-            self.is_yawning = False
-            self.ear_value = 0.0
-            self.yawn_value = 0.0
-            self.drowsy_alert_active = False
-            self.yawn_alert_active = False
+        try:
+            with self.lock:
+                self.encoded_frame = None
+                self.latest_frame = None
+                self.current_overlay = None
+                self.is_drowsy = False
+                self.is_yawning = False
+                self.ear_value = 0.0
+                self.yawn_value = 0.0
+                self.drowsy_alert_active = False
+                self.yawn_alert_active = False
+        except Exception:
+            pass
         
         # Cleanup
         gc.collect()

@@ -801,48 +801,53 @@ class VideoStreamManager:
         # Import camera manager for proper cleanup
         from app.services.camera_manager import force_release_camera, release_camera_lock
         
-        # Wait for threads with proper join
-        is_jetson = hasattr(self.detector, 'is_jetson') and self.detector.is_jetson
-        thread_timeout = 2.0 if is_jetson else 1.0
+        try:
+            is_jetson = hasattr(self.detector, 'is_jetson') and self.detector.is_jetson
+            
+            threads = [
+                ('video', self._video_thread),
+                ('ai', self._ai_thread)
+            ]
+            
+            # Quick wait with shared 0.5s deadline (not per-thread)
+            deadline = time.time() + 0.5
+            for name, thread in threads:
+                if thread is not None and thread.is_alive():
+                    remaining = max(0.05, deadline - time.time())
+                    thread.join(timeout=remaining)
+            
+            # Release camera to unblock stuck threads
+            if self.cap is not None:
+                force_release_camera(self.cap, "pothole")
+                self.cap = None
+            
+            # Brief final join for threads that were stuck on cap.grab()
+            for name, thread in threads:
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=0.15)
+                    if thread.is_alive():
+                        print(f"⚠️ Pothole {name} thread abandoned (daemon thread)")
+            
+            # Clear thread references
+            self._video_thread = None
+            self._ai_thread = None
         
-        threads = [
-            ('video', self._video_thread),
-            ('ai', self._ai_thread)
-        ]
+        except Exception as e:
+            print(f"❌ Error during pothole stop cleanup: {e}")
         
-        # First pass: try to join all threads gracefully
-        for name, thread in threads:
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=thread_timeout)
-                if thread.is_alive():
-                    print(f"⚠️ Pothole {name} thread did not stop after {thread_timeout}s")
-        
-        # Second pass: check again after a small delay
-        time.sleep(0.1)
-        for name, thread in threads:
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=0.5)
-                if thread.is_alive():
-                    print(f"⚠️ Pothole {name} thread still running - will be abandoned (daemon thread)")
-        
-        # Clear thread references
-        self._video_thread = None
-        self._ai_thread = None
-        
-        # Release camera with proper Jetson cleanup
-        if self.cap is not None:
-            force_release_camera(self.cap, "pothole")
-            self.cap = None
-        
-        # Release camera lock
-        release_camera_lock("pothole")
+        finally:
+            # ALWAYS release camera lock, even if cleanup failed
+            release_camera_lock("pothole")
         
         # Clear all buffers
-        with self.lock:
-            self.latest_frame = None
-            self.encoded_frame = None
-            self.current_mask = None
-            self.pothole_detected = False
+        try:
+            with self.lock:
+                self.latest_frame = None
+                self.encoded_frame = None
+                self.current_mask = None
+                self.pothole_detected = False
+        except Exception:
+            pass
         
         # Clear detection history
         self.detection_history = []
@@ -854,9 +859,12 @@ class VideoStreamManager:
         if hasattr(self.detector, 'device') and self.detector.device == 'cuda':
             torch.cuda.empty_cache()
         
-        # Additional delay on Jetson for camera driver to fully release
+        # Small delay for camera driver on Jetson
+        is_jetson = hasattr(self.detector, 'is_jetson') and self.detector.is_jetson
         if is_jetson:
-            time.sleep(0.2)
+            time.sleep(0.1)
+        
+        print("✓ Pothole detection stopped")
         
         print("✓ Pothole detection stopped")
     
@@ -993,6 +1001,8 @@ class DualCameraManager:
     
     def _open_single_camera(self, camera_id, position):
         """Open a single camera (top or bottom)"""
+        from app.services.camera_manager import timeout_read
+        
         pipelines = get_camera_pipeline(camera_id)
         
         for idx, (pipeline, backend) in enumerate(pipelines):
@@ -1021,10 +1031,10 @@ class DualCameraManager:
                     except:
                         pass
                 
-                # Test read (keep attempts low to avoid blocking on flaky camera)
+                # Test read with timeout (prevents blocking if old cap still holds device)
                 success = False
                 for attempt in range(3):
-                    ret, frame = cap.read()
+                    ret, frame = timeout_read(cap, timeout=3.0)
                     if ret and frame is not None and frame.size > 0:
                         success = True
                         break
@@ -1446,56 +1456,64 @@ class DualCameraManager:
         
         from app.services.camera_manager import force_release_camera, release_camera_lock
         
-        threads = [
-            ('top_video', self._top_video_thread),
-            ('bottom_video', self._bottom_video_thread),
-            ('top_ai', self._top_ai_thread),
-            ('bottom_ai', self._bottom_ai_thread)
-        ]
+        try:
+            threads = [
+                ('top_video', self._top_video_thread),
+                ('bottom_video', self._bottom_video_thread),
+                ('top_ai', self._top_ai_thread),
+                ('bottom_ai', self._bottom_ai_thread)
+            ]
+            
+            # PHASE 2: Quick wait with shared 0.5s deadline
+            deadline = time.time() + 0.5
+            for name, thread in threads:
+                if thread is not None and thread.is_alive():
+                    remaining = max(0.05, deadline - time.time())
+                    thread.join(timeout=remaining)
+            
+            # PHASE 3: Release cameras to unblock stuck threads
+            if self.top_cap is not None:
+                force_release_camera(self.top_cap, "pothole_top")
+                self.top_cap = None
+            
+            if self.bottom_cap is not None:
+                force_release_camera(self.bottom_cap, "pothole_bottom")
+                self.bottom_cap = None
+            
+            # PHASE 4: Brief final join for threads that were stuck on cap.grab()
+            for name, thread in threads:
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=0.15)
+                    if thread.is_alive():
+                        print(f"⚠️ {name} thread abandoned (daemon)")
+            
+            # Clear thread references
+            self._top_video_thread = None
+            self._bottom_video_thread = None
+            self._top_ai_thread = None
+            self._bottom_ai_thread = None
         
-        # PHASE 2: Quick wait with shared 0.5s deadline
-        deadline = time.time() + 0.5
-        for name, thread in threads:
-            if thread is not None and thread.is_alive():
-                remaining = max(0.05, deadline - time.time())
-                thread.join(timeout=remaining)
+        except Exception as e:
+            print(f"❌ Error during dual pothole stop cleanup: {e}")
         
-        # PHASE 3: Release cameras to unblock stuck threads
-        if self.top_cap is not None:
-            force_release_camera(self.top_cap, "pothole_top")
-            self.top_cap = None
-        
-        if self.bottom_cap is not None:
-            force_release_camera(self.bottom_cap, "pothole_bottom")
-            self.bottom_cap = None
-        
-        # PHASE 4: Brief final join for threads that were stuck on cap.grab()
-        for name, thread in threads:
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=0.15)
-                if thread.is_alive():
-                    print(f"⚠️ {name} thread abandoned (daemon)")
-        
-        # Clear thread references
-        self._top_video_thread = None
-        self._bottom_video_thread = None
-        self._top_ai_thread = None
-        self._bottom_ai_thread = None
-        
-        # Release lock
-        release_camera_lock("pothole")
+        finally:
+            # ALWAYS release lock, even if cleanup failed
+            release_camera_lock("pothole")
         
         # Clear buffers
-        with self.lock:
-            self.top_latest_frame = None
-            self.top_encoded_frame = None
-            self.top_current_mask = None
-            self.top_pothole_detected = False
-            
-            self.bottom_latest_frame = None
-            self.bottom_encoded_frame = None
-            self.bottom_current_mask = None
-            self.bottom_pothole_detected = False
+        try:
+            with self.lock:
+                self.top_latest_frame = None
+                self.top_encoded_frame = None
+                self.top_current_mask = None
+                self.top_pothole_detected = False
+                
+                self.bottom_latest_frame = None
+                self.bottom_encoded_frame = None
+                self.bottom_current_mask = None
+                self.bottom_pothole_detected = False
+        except Exception:
+            pass
         
         # Clear detection history
         self.top_detection_history = []

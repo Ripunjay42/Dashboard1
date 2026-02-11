@@ -15,6 +15,7 @@ const PotholeDetector = ({ onBack }) => {
   const API_URL = 'http://localhost:5000/api/pothole';
   const hasStartedRef = useRef(false);
   const isMountedRef = useRef(true); // Track if component is still mounted
+  const isSwitchingRef = useRef(false); // Prevent concurrent switch operations
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -138,6 +139,8 @@ const PotholeDetector = ({ onBack }) => {
   // Handle view mode change - switch camera on backend
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode || !isActive) return;
+    if (isSwitchingRef.current) return; // Prevent concurrent switch operations
+    isSwitchingRef.current = true;
     
     console.log(`Switching camera view from ${viewMode} to ${newMode}...`);
     setError(null);
@@ -164,11 +167,18 @@ const PotholeDetector = ({ onBack }) => {
       let lastError = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
+          // Add timeout on start request - prevents hanging if backend is stuck
+          const startController = new AbortController();
+          const startTimeout = setTimeout(() => startController.abort(), 12000);
+          
           const response = await fetch(`${API_URL}/start`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ camera: newMode })
+            body: JSON.stringify({ camera: newMode }),
+            signal: startController.signal
           });
+          clearTimeout(startTimeout);
+          
           const data = await response.json();
           
           if (data.status === 'success') {
@@ -201,6 +211,8 @@ const PotholeDetector = ({ onBack }) => {
       setError('Error switching camera');
       setLoading(false);
       console.error('Camera switch error:', err);
+    } finally {
+      isSwitchingRef.current = false;
     }
   };
 
