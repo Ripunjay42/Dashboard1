@@ -21,7 +21,7 @@ def initialize_cameras(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
 
 def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
     """Start the pothole detection with single or dual camera mode"""
-    global camera_manager, _generation_id
+    global camera_manager, video_manager, _generation_id
     
     # Prevent concurrent start/stop operations with timeout
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
