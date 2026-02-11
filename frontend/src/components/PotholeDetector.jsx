@@ -82,11 +82,17 @@ const PotholeDetector = ({ onBack }) => {
     try {
       setLoadingMessage(`Starting ${cameraMode === 'both' ? 'dual' : cameraMode} camera detection...`);
       
+      // 15s timeout: self-healing cleanup (~1s) + camera open (up to 10s)
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      
       const response = await fetch(`${API_URL}/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ camera: cameraMode })
+        body: JSON.stringify({ camera: cameraMode }),
+        signal: controller.signal
       });
+      clearTimeout(timeout);
       const data = await response.json();
       
       if (!isMountedRef.current) return; // Component unmounted during fetch
@@ -136,81 +142,26 @@ const PotholeDetector = ({ onBack }) => {
     setBottomPotholeDetected(false);
   };
 
-  // Handle view mode change - switch camera on backend
+  // Handle view mode change — REFRESH-LIKE behavior
+  // Just clear feeds and call start. Backend /start now self-heals:
+  // it force-stops any existing session before starting fresh.
+  // No separate /stop call needed. This is why "refresh always works".
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode || !isActive) return;
-    if (isSwitchingRef.current) return; // Prevent concurrent switch operations
+    if (isSwitchingRef.current) return;
     isSwitchingRef.current = true;
     
-    console.log(`Switching camera view from ${viewMode} to ${newMode}...`);
-    setError(null);
-    
-    // Clear current feeds
-    if (topImgRef.current) topImgRef.current.src = '';
-    if (bottomImgRef.current) bottomImgRef.current.src = '';
-    
-    setLoading(true);
-    setLoadingMessage(`Switching to ${newMode === 'both' ? 'dual' : newMode} camera...`);
-    
     try {
-      // Stop current detection with timeout
-      const stopController = new AbortController();
-      const stopTimeout = setTimeout(() => stopController.abort(), 5000);
-      try {
-        await fetch(`${API_URL}/stop`, { method: 'POST', signal: stopController.signal });
-      } catch (e) {
-        console.warn('Stop timed out, proceeding anyway:', e.message);
-      }
-      clearTimeout(stopTimeout);
+      // Kill browser MJPEG connections (like refresh kills TCP connections)
+      if (topImgRef.current) topImgRef.current.src = '';
+      if (bottomImgRef.current) bottomImgRef.current.src = '';
       
-      // Retry loop for start (camera may still be releasing)
-      let lastError = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          // Add timeout on start request - prevents hanging if backend is stuck
-          const startController = new AbortController();
-          const startTimeout = setTimeout(() => startController.abort(), 12000);
-          
-          const response = await fetch(`${API_URL}/start`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ camera: newMode }),
-            signal: startController.signal
-          });
-          clearTimeout(startTimeout);
-          
-          const data = await response.json();
-          
-          if (data.status === 'success') {
-            setFeedKey(Date.now());
-            setViewMode(newMode);
-            setLoading(false);
-            console.log(`✓ Switched to ${newMode} camera`);
-            return;
-          }
-          
-          // 409 = camera still busy, retry after short wait
-          if (response.status === 409 && attempt < 2) {
-            console.log(`Camera busy (attempt ${attempt + 1}), retrying...`);
-            await new Promise(resolve => setTimeout(resolve, 300));
-            continue;
-          }
-          
-          lastError = data.message || 'Failed to switch camera';
-        } catch (err) {
-          lastError = err.message;
-          if (attempt < 2) {
-            await new Promise(resolve => setTimeout(resolve, 300));
-          }
-        }
-      }
+      // Reset state (like component remounting on refresh)
+      setTopPotholeDetected(false);
+      setBottomPotholeDetected(false);
       
-      setError(lastError || 'Failed to switch camera after retries');
-      setLoading(false);
-    } catch (err) {
-      setError('Error switching camera');
-      setLoading(false);
-      console.error('Camera switch error:', err);
+      // Just call start — backend handles cleanup internally (self-healing)
+      await startDetection(newMode);
     } finally {
       isSwitchingRef.current = false;
     }

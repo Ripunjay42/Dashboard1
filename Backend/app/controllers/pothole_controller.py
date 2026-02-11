@@ -39,15 +39,32 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
             print(f"   Loading pothole detection model...")
             get_global_detector(model_path)
         
-        # Reset manager if it exists but isn't active (clean slate)
-        if camera_manager is not None and not camera_manager.is_active():
-            print("   Resetting inactive manager...")
+        # === SELF-HEALING START (like browser refresh) ===
+        # After long sessions, /stop may not fully cleanup (V4L2 stuck, lock held, etc).
+        # /start forces a full reset first. This is why "refresh always works".
+        if camera_manager is not None:
+            print("🔄 Self-healing: Cleaning up previous pothole session...")
+            _generation_id += 1  # Kill lingering MJPEG generators immediately
+            try:
+                camera_manager.stop()
+            except Exception as e:
+                print(f"⚠️ Previous session stop error (ignored): {e}")
+            try:
+                from app.services.camera_manager import release_camera_lock
+                release_camera_lock('pothole')
+            except:
+                pass
             camera_manager = None
+            print("✓ Previous pothole session cleaned up")
+        
+        if video_manager is not None:
+            try:
+                video_manager.stop()
+            except:
+                pass
+            video_manager = None
         
         manager = initialize_cameras(top_cam_id, bottom_cam_id, camera_mode)
-        if manager.is_active():
-            print("   Detection already running")
-            return {'status': 'success', 'message': 'Detection already running'}
         
         # Run start() in a thread with timeout to prevent _operation_lock from being held forever
         # if _open_cameras() hangs (e.g., old unreleased cap still holds V4L2 device)
@@ -94,9 +111,12 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
 
 def stop_detection():
     """Stop the pothole detection stream and reset manager for clean restart"""
-    global camera_manager, video_manager
+    global camera_manager, video_manager, _generation_id
     import gc
     import torch
+    
+    # Kill MJPEG generators immediately so Flask threads free up
+    _generation_id += 1
     
     print("🛑 Stopping pothole detection...")
     

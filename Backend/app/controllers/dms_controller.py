@@ -27,13 +27,24 @@ def start_detection(camera_id):
     try:
         import time
         
-        # Reset manager if it exists but isn't active (clean slate)
-        if dms_manager is not None and not dms_manager.is_active():
+        # === SELF-HEALING START (like browser refresh) ===
+        # Force cleanup any existing session before starting fresh.
+        if dms_manager is not None:
+            print("🔄 Self-healing: Cleaning up previous DMS session...")
+            _generation_id += 1  # Kill lingering MJPEG generators immediately
+            try:
+                dms_manager.stop()
+            except Exception as e:
+                print(f"⚠️ Previous DMS stop error (ignored): {e}")
+            try:
+                from app.services.camera_manager import release_camera_lock
+                release_camera_lock('dms')
+            except:
+                pass
             dms_manager = None
+            print("✓ Previous DMS session cleaned up")
         
         manager = initialize_stream(camera_id)
-        if manager.is_active():
-            return {'status': 'success', 'message': 'DMS already running'}
         
         if manager.start():
             _generation_id += 1  # Invalidate stale MJPEG generators
@@ -50,9 +61,12 @@ def start_detection(camera_id):
 
 def stop_detection():
     """Stop the DMS detection stream and reset manager for clean restart"""
-    global dms_manager
+    global dms_manager, _generation_id
     import gc
     import torch
+    
+    # Kill MJPEG generators immediately so Flask threads free up
+    _generation_id += 1
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):

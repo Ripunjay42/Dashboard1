@@ -81,12 +81,18 @@ const BlindSpotDetector = ({ onBack }) => {
     try {
       setLoadingMessage('Starting blind spot detection...');
       
+      // 15s timeout: self-healing cleanup (~1s) + camera open (up to 10s)
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      
       // Pass camera mode to backend - only opens one camera for less Jetson load
       const response = await fetch(`${API_URL}/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ camera: cameraMode })
+        body: JSON.stringify({ camera: cameraMode }),
+        signal: controller.signal
       });
+      clearTimeout(timeout);
       const data = await response.json();
       
       if (data.status === 'success') {
@@ -139,92 +145,27 @@ const BlindSpotDetector = ({ onBack }) => {
     setRightDanger(false);
   };
 
-  // Handle view mode change - switch camera on backend with robust stop/start
+  // Handle view mode change — REFRESH-LIKE behavior
+  // Just clear feeds and call start. Backend /start now self-heals:
+  // it force-stops any existing session before starting fresh.
+  // No separate /stop call needed. This is why "refresh always works".
   const handleViewModeChange = async (newMode) => {
-    if (newMode === viewMode) return; // No change needed
-    if (isSwitchingRef.current) return; // Prevent concurrent switch operations
+    if (newMode === viewMode) return;
+    if (isSwitchingRef.current) return;
     isSwitchingRef.current = true;
     
-    setViewMode(newMode);
-    setLoading(true);
-    setError(null);
-    setLoadingMessage('Switching camera...');
-    
-    // Clear both feeds FIRST to release browser MJPEG stream connections
-    if (leftImgRef.current) leftImgRef.current.src = '';
-    if (rightImgRef.current) rightImgRef.current.src = '';
-    
     try {
-      // Stop with timeout - don't hang forever if backend is slow after long session
-      const stopController = new AbortController();
-      const stopTimeout = setTimeout(() => stopController.abort(), 5000);
+      // Kill browser MJPEG connections (like refresh kills TCP connections)
+      if (leftImgRef.current) leftImgRef.current.src = '';
+      if (rightImgRef.current) rightImgRef.current.src = '';
       
-      try {
-        await fetch(`${API_URL}/stop`, { 
-          method: 'POST',
-          signal: stopController.signal 
-        });
-      } catch (stopErr) {
-        console.warn('Stop request failed/timed out, proceeding with start:', stopErr.message);
-      } finally {
-        clearTimeout(stopTimeout);
-      }
+      // Reset state (like component remounting on refresh)
+      setViewMode(newMode);
+      setLeftDanger(false);
+      setRightDanger(false);
       
-      // Start with retries - backend may need extra time to finish cleanup
-      let started = false;
-      const maxRetries = 3;
-      
-      for (let attempt = 0; attempt < maxRetries && !started; attempt++) {
-        if (!isMountedRef.current) return;
-        
-        if (attempt > 0) {
-          setLoadingMessage(`Retrying camera switch (${attempt + 1}/${maxRetries})...`);
-          await new Promise(resolve => setTimeout(resolve, 300));
-        }
-        
-        try {
-          // Add timeout on start request too - prevents hanging if backend is stuck
-          const startController = new AbortController();
-          const startTimeout = setTimeout(() => startController.abort(), 12000);
-          
-          const response = await fetch(`${API_URL}/start`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ camera: newMode }),
-            signal: startController.signal
-          });
-          clearTimeout(startTimeout);
-          
-          const data = await response.json();
-          
-          if (data.status === 'success') {
-            if (!isMountedRef.current) return;
-            setFeedKey(Date.now());
-            setLoading(false);
-            started = true;
-          } else if (response.status === 409) {
-            // Operation in progress (cleanup still running) - retry after delay
-            console.warn(`Start attempt ${attempt + 1} got 409, retrying...`);
-            continue;
-          } else {
-            if (!isMountedRef.current) return;
-            setError(data.message || 'Failed to switch camera');
-            setLoading(false);
-            return; // Don't retry on non-recoverable errors
-          }
-        } catch (startErr) {
-          console.warn(`Start attempt ${attempt + 1} failed:`, startErr.message);
-          if (attempt === maxRetries - 1) {
-            if (!isMountedRef.current) return;
-            setError('Failed to switch camera. Please try again.');
-            setLoading(false);
-          }
-        }
-      }
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      setError('Error switching camera');
-      setLoading(false);
+      // Just call start — backend handles cleanup internally (self-healing)
+      await startDetection(newMode);
     } finally {
       isSwitchingRef.current = false;
     }

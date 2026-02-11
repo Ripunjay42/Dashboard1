@@ -28,13 +28,26 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
         import time
         from app.services.camera_manager import acquire_camera_lock, release_camera_lock
         
-        # Reset manager if it exists but isn't active (clean slate)
-        if camera_manager is not None and not camera_manager.is_active():
+        # === SELF-HEALING START (like browser refresh) ===
+        # After long sessions, /stop may not fully cleanup (V4L2 stuck, lock held, etc).
+        # Instead of relying on a separate /stop call, /start forces a full reset first.
+        # This is why "refresh always works" — it kills everything and starts fresh.
+        if camera_manager is not None:
+            print("🔄 Self-healing: Cleaning up previous blindspot session...")
+            _generation_id += 1  # Kill lingering MJPEG generators immediately
+            try:
+                camera_manager.stop()
+            except Exception as e:
+                print(f"⚠️ Previous session stop error (ignored): {e}")
+            # Force release camera lock even if stop() didn't
+            try:
+                release_camera_lock('blindspot')
+            except:
+                pass
             camera_manager = None
+            print("✓ Previous blindspot session cleaned up")
         
         manager = initialize_cameras(left_cam_id, right_cam_id, camera_mode)
-        if manager.is_active():
-            return {'status': 'success', 'message': 'Detection already running'}
         
         # JETSON: Acquire camera lock FIRST to prevent race conditions
         if not acquire_camera_lock('blindspot', timeout=5.0):
@@ -98,9 +111,12 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
 
 def stop_detection():
     """Stop the blind spot detection and reset manager for clean restart"""
-    global camera_manager
+    global camera_manager, _generation_id
     import gc
     import torch
+    
+    # Kill MJPEG generators immediately so Flask threads free up
+    _generation_id += 1
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
