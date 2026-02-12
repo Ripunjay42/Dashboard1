@@ -19,10 +19,11 @@ def preload_model():
 @pothole_bp.route('/start', methods=['POST'])
 def start_detection():
     """Start pothole detection with optional camera mode"""
-    # Use resolved camera IDs (auto-detected from device identity on Jetson)
+    # Use resolved camera IDs (auto-detected from device identity)
     from app.services.camera_resolver import resolve_camera_id
-    top_cam_id = resolve_camera_id('pothole_top', current_app.config.get('TOP_CAMERA_ID', 0))
-    bottom_cam_id = resolve_camera_id('pothole_bottom', current_app.config.get('BOTTOM_CAMERA_ID', 2))
+    from app.config import Config
+    top_cam_id = resolve_camera_id('pothole_top', current_app.config.get('TOP_CAMERA_ID', Config.TOP_CAMERA_ID))
+    bottom_cam_id = resolve_camera_id('pothole_bottom', current_app.config.get('BOTTOM_CAMERA_ID', Config.BOTTOM_CAMERA_ID))
     
     # Get camera mode from request body (default: 'top' for less Jetson load)
     data = request.get_json() or {}

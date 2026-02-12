@@ -24,8 +24,8 @@ import json
 import glob
 import subprocess
 
-# Path to saved camera config (relative to Backend/ folder)
-_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Path to saved camera config (in Backend/ folder, same as scan_cameras.py)
+_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CAMERA_CONFIG_FILE = os.path.join(_BACKEND_DIR, 'camera_config.json')
 
 # Detect platform

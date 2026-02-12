@@ -660,27 +660,43 @@ class DualCameraManager:
                                 self.left_cap = cap
                                 print(f"   ✓ Left camera opened (backend={b})")
                                 break
+                            else:
+                                print(f"   ⚠️ Left camera opened but read failed (backend={b})")
+                        else:
+                            print(f"   ⚠️ Left camera failed to open (backend={b})")
                         cap.release()
-                    except:
-                        pass
+                    except Exception as e:
+                        print(f"   ⚠️ Left camera exception (backend={b}): {e}")
                 
-                # Small delay to let V4L2 settle before opening second camera
-                time.sleep(0.2)
-                
-                # Open right camera
+                # Open right camera with retries — USB needs settle time after first camera
                 self.right_cap = None
-                for b in backends:
-                    try:
-                        cap = cv2.VideoCapture(self.right_cam_id, b)
-                        if cap.isOpened():
-                            ret, frame = timeout_read(cap, timeout=3.0)
-                            if ret and frame is not None:
-                                self.right_cap = cap
-                                print(f"   ✓ Right camera opened (backend={b})")
-                                break
-                        cap.release()
-                    except:
-                        pass
+                max_retries = 3
+                for attempt in range(max_retries):
+                    # Increasing settle delay: 0.3s, 0.6s, 1.0s
+                    settle_time = 0.3 * (attempt + 1) if attempt < 2 else 1.0
+                    print(f"   ⏳ Waiting {settle_time:.1f}s for V4L2 settle (attempt {attempt+1}/{max_retries})...")
+                    time.sleep(settle_time)
+                    
+                    for b in backends:
+                        try:
+                            cap = cv2.VideoCapture(self.right_cam_id, b)
+                            if cap.isOpened():
+                                ret, frame = timeout_read(cap, timeout=3.0)
+                                if ret and frame is not None:
+                                    self.right_cap = cap
+                                    print(f"   ✓ Right camera opened (backend={b}, attempt {attempt+1})")
+                                    break
+                                else:
+                                    print(f"   ⚠️ Right camera opened but read failed (backend={b})")
+                            else:
+                                print(f"   ⚠️ Right camera failed to open (backend={b})")
+                            cap.release()
+                        except Exception as e:
+                            print(f"   ⚠️ Right camera exception (backend={b}): {e}")
+                    
+                    if self.right_cap is not None:
+                        break  # Success — exit retry loop
+                    print(f"   ❌ Right camera attempt {attempt+1} failed, {'retrying...' if attempt < max_retries-1 else 'giving up'}")
             else:
                 # Windows
                 self.left_cap = cv2.VideoCapture(self.left_cam_id, backend)
