@@ -283,3 +283,41 @@ def right_video_feed():
     """Right camera video streaming route"""
     return Response(generate_right_frames(),
                     mimetype='multipart/x-mixed-replace; boundary=frame')
+
+
+# ─── SNAPSHOT ENDPOINTS (polling-based, no persistent connections) ───
+# Each request returns a single JPEG and completes immediately.
+# Frontend polls these at ~20-30fps via setInterval + fetch.
+# This eliminates the root cause of stuck cameras: MJPEG persistent
+# HTTP connections that browsers don't reliably close.
+
+def left_snapshot():
+    """Return a single JPEG frame from the left camera (short-lived request)"""
+    global camera_manager
+    if camera_manager is None or not camera_manager.is_active():
+        return Response(status=204)  # No content
+    try:
+        frame_bytes = camera_manager.get_left_frame()
+        if frame_bytes is None:
+            return Response(status=204)
+        return Response(frame_bytes, mimetype='image/jpeg',
+                        headers={'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+                                 'Pragma': 'no-cache'})
+    except Exception:
+        return Response(status=204)
+
+
+def right_snapshot():
+    """Return a single JPEG frame from the right camera (short-lived request)"""
+    global camera_manager
+    if camera_manager is None or not camera_manager.is_active():
+        return Response(status=204)
+    try:
+        frame_bytes = camera_manager.get_right_frame()
+        if frame_bytes is None:
+            return Response(status=204)
+        return Response(frame_bytes, mimetype='image/jpeg',
+                        headers={'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+                                 'Pragma': 'no-cache'})
+    except Exception:
+        return Response(status=204)

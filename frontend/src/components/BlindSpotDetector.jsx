@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 
 const BlindSpotDetector = ({ onBack }) => {
   const [isActive, setIsActive] = useState(false);
@@ -7,16 +7,57 @@ const BlindSpotDetector = ({ onBack }) => {
   const [error, setError] = useState(null);
   const [leftDanger, setLeftDanger] = useState(false);
   const [rightDanger, setRightDanger] = useState(false);
-  const [feedKey, setFeedKey] = useState(Date.now()); // Cache buster for video feeds
-  const [viewMode, setViewMode] = useState('left'); // 'left', 'right', or 'both' - default to left for less Jetson load
-  const [feedsVisible, setFeedsVisible] = useState(true); // Controls DOM mount/unmount of img elements
+  const [viewMode, setViewMode] = useState('left'); // 'left', 'right', or 'both'
   const statusIntervalRef = useRef(null);
   const leftImgRef = useRef(null);
   const rightImgRef = useRef(null);
+  const leftPollerRef = useRef(null);  // Snapshot polling interval
+  const rightPollerRef = useRef(null); // Snapshot polling interval
+  const leftBlobUrlRef = useRef(null); // Track blob URL for cleanup
+  const rightBlobUrlRef = useRef(null);
   const API_URL = 'http://localhost:5000/api/blindspot';
   const hasStartedRef = useRef(false);
-  const isMountedRef = useRef(true); // Track if component is still mounted
-  const isSwitchingRef = useRef(false); // Prevent concurrent switch operations
+  const isMountedRef = useRef(true);
+  const isSwitchingRef = useRef(false);
+
+  // ─── SNAPSHOT POLLING ───
+  // Instead of MJPEG persistent streams (<img src="stream_url">), we poll
+  // individual JPEG frames via short-lived HTTP requests. Each request
+  // completes instantly and frees the Flask thread. No persistent connections
+  // = no stuck cameras on switch. Switching = just stop the interval.
+  const startPolling = useCallback((side) => {
+    const imgRef = side === 'left' ? leftImgRef : rightImgRef;
+    const blobUrlRef = side === 'left' ? leftBlobUrlRef : rightBlobUrlRef;
+    const endpoint = `${API_URL}/${side}_frame`;
+
+    const pollFrame = async () => {
+      try {
+        const res = await fetch(endpoint);
+        if (!res.ok) return; // 204 = no frame yet, skip
+        const blob = await res.blob();
+        if (!isMountedRef.current) return;
+        // Revoke previous blob URL to prevent memory leak
+        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+        const url = URL.createObjectURL(blob);
+        blobUrlRef.current = url;
+        if (imgRef.current) imgRef.current.src = url;
+      } catch {
+        // Network error — ignore, next poll will retry
+      }
+    };
+
+    // Poll at ~20fps (50ms interval) — good balance of smoothness vs Jetson load
+    pollFrame(); // First frame immediately
+    return setInterval(pollFrame, 50);
+  }, [API_URL]);
+
+  const stopPolling = useCallback(() => {
+    if (leftPollerRef.current) { clearInterval(leftPollerRef.current); leftPollerRef.current = null; }
+    if (rightPollerRef.current) { clearInterval(rightPollerRef.current); rightPollerRef.current = null; }
+    // Clean up blob URLs
+    if (leftBlobUrlRef.current) { URL.revokeObjectURL(leftBlobUrlRef.current); leftBlobUrlRef.current = null; }
+    if (rightBlobUrlRef.current) { URL.revokeObjectURL(rightBlobUrlRef.current); rightBlobUrlRef.current = null; }
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -31,14 +72,14 @@ const BlindSpotDetector = ({ onBack }) => {
     return () => {
       isMountedRef.current = false;
       
-      // Destroy img elements from DOM to kill MJPEG TCP connections
-      setFeedsVisible(false);
+      // Stop all polling — no persistent connections to worry about
+      stopPolling();
       
       if (statusIntervalRef.current) {
         clearInterval(statusIntervalRef.current);
       }
       
-      // Fire-and-forget stop - Dashboard handles proper cleanup
+      // Fire-and-forget stop
       fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
     };
   }, []);
@@ -81,7 +122,7 @@ const BlindSpotDetector = ({ onBack }) => {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
       
-      // Pass camera mode to backend - only opens one camera for less Jetson load
+      // Pass camera mode to backend
       const response = await fetch(`${API_URL}/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -92,13 +133,18 @@ const BlindSpotDetector = ({ onBack }) => {
       const data = await response.json();
       
       if (data.status === 'success') {
-        // Only update state if still mounted
         if (!isMountedRef.current) return;
         
-        // Generate new cache key AND remount img elements
-        // New key = React creates brand new <img> DOM elements = fresh TCP connections
-        setFeedKey(Date.now());
-        setFeedsVisible(true);
+        // Start snapshot polling for the active camera(s)
+        // No persistent connections — each poll is a short-lived fetch
+        stopPolling(); // Clear any old pollers
+        if (cameraMode === 'left' || cameraMode === 'both') {
+          leftPollerRef.current = startPolling('left');
+        }
+        if (cameraMode === 'right' || cameraMode === 'both') {
+          rightPollerRef.current = startPolling('right');
+        }
+        
         setIsActive(true);
         setLoading(false);
         setLoadingMessage('');
@@ -116,11 +162,10 @@ const BlindSpotDetector = ({ onBack }) => {
   };
 
   const stopDetection = async () => {
-    // DESTROY img elements from DOM to kill MJPEG TCP connections
-    setFeedsVisible(false);
+    // Stop polling — instant, no connections to manage
+    stopPolling();
     
     try {
-      // Timeout the stop request to prevent hanging after long sessions
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
       
@@ -138,32 +183,26 @@ const BlindSpotDetector = ({ onBack }) => {
     setRightDanger(false);
   };
 
-  // Handle view mode change — TRUE REFRESH behavior
-  // The critical insight: img.src='' does NOT close browser TCP connections.
-  // Only DESTROYING the DOM element (what refresh does) guarantees connection close.
-  // We use feedsVisible=false to unmount <img> elements from DOM, which kills
-  // the MJPEG HTTP connections at TCP level, then remount with a new key.
+  // Handle view mode change — with snapshot polling this is TRIVIAL.
+  // No persistent MJPEG connections to kill. Just:
+  // 1. Stop the polling intervals (instant)
+  // 2. Call /start with new mode (backend self-heals)
+  // 3. Start new polling intervals
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode) return;
     if (isSwitchingRef.current) return;
     isSwitchingRef.current = true;
     
     try {
-      // STEP 1: DESTROY img elements from DOM — this is what refresh does.
-      // React unmounts the <img>, browser sends TCP RST, Flask generator gets
-      // GeneratorExit, MJPEG stream thread dies. No lingering connections.
-      setFeedsVisible(false);
+      // STEP 1: Stop polling — instant, zero cleanup needed
+      stopPolling();
       setViewMode(newMode);
       setLeftDanger(false);
       setRightDanger(false);
       
-      // STEP 2: Wait for React to flush the DOM removal + browser to close TCP
-      await new Promise(resolve => setTimeout(resolve, 50));
-      
-      // STEP 3: Call start — backend self-heals (nukes old session, starts fresh)
+      // STEP 2: Call start — backend self-heals (nukes old session, starts fresh)
+      // No need to wait for TCP connections to close — there are none!
       await startDetection(newMode);
-      
-      // STEP 4: Remount fresh img elements (startDetection sets feedKey + feedsVisible)
     } finally {
       isSwitchingRef.current = false;
     }
@@ -240,15 +279,12 @@ const BlindSpotDetector = ({ onBack }) => {
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">LEFT MIRROR</span>
               </div>
-              {(viewMode === 'left' || viewMode === 'both') && feedsVisible ? (
+              {(viewMode === 'left' || viewMode === 'both') && isActive ? (
                 <img
-                  key={`left-${feedKey}`}
                   ref={leftImgRef}
-                  src={`${API_URL}/left_feed?t=${feedKey}`}
                   alt="Left Blind Spot Feed"
                   className="w-full h-full object-contain"
                   style={{ display: 'block' }}
-                  onError={(e) => console.error('Left feed error:', e)}
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center bg-gray-900">
@@ -275,15 +311,12 @@ const BlindSpotDetector = ({ onBack }) => {
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">RIGHT MIRROR</span>
               </div>
-              {(viewMode === 'right' || viewMode === 'both') && feedsVisible ? (
+              {(viewMode === 'right' || viewMode === 'both') && isActive ? (
                 <img
-                  key={`right-${feedKey}`}
                   ref={rightImgRef}
-                  src={`${API_URL}/right_feed?t=${feedKey}`}
                   alt="Right Blind Spot Feed"
                   className="w-full h-full object-contain"
                   style={{ display: 'block' }}
-                  onError={(e) => console.error('Right feed error:', e)}
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center bg-gray-900">

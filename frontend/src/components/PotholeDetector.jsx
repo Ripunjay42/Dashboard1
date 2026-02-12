@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 
 const PotholeDetector = ({ onBack }) => {
   const [isActive, setIsActive] = useState(false);
@@ -7,39 +7,70 @@ const PotholeDetector = ({ onBack }) => {
   const [error, setError] = useState(null);
   const [topPotholeDetected, setTopPotholeDetected] = useState(false);
   const [bottomPotholeDetected, setBottomPotholeDetected] = useState(false);
-  const [feedKey, setFeedKey] = useState(Date.now()); // Cache buster for video feeds
-  const [viewMode, setViewMode] = useState('top'); // 'top', 'bottom', or 'both' - default to top for less Jetson load
-  const [feedsVisible, setFeedsVisible] = useState(true); // Controls DOM mount/unmount of img elements
+  const [viewMode, setViewMode] = useState('top'); // 'top', 'bottom', or 'both'
   const statusIntervalRef = useRef(null);
   const topImgRef = useRef(null);
   const bottomImgRef = useRef(null);
+  const topPollerRef = useRef(null);    // Snapshot polling interval
+  const bottomPollerRef = useRef(null); // Snapshot polling interval
+  const topBlobUrlRef = useRef(null);
+  const bottomBlobUrlRef = useRef(null);
   const API_URL = 'http://localhost:5000/api/pothole';
   const hasStartedRef = useRef(false);
-  const isMountedRef = useRef(true); // Track if component is still mounted
-  const isSwitchingRef = useRef(false); // Prevent concurrent switch operations
+  const isMountedRef = useRef(true);
+  const isSwitchingRef = useRef(false);
+
+  // ─── SNAPSHOT POLLING ───
+  // Instead of MJPEG persistent streams, we poll individual JPEG frames.
+  // Each request completes instantly. No persistent connections = no stuck cameras.
+  const startPolling = useCallback((side) => {
+    const imgRef = side === 'top' ? topImgRef : bottomImgRef;
+    const blobUrlRef = side === 'top' ? topBlobUrlRef : bottomBlobUrlRef;
+    const endpoint = `${API_URL}/${side}_frame`;
+
+    const pollFrame = async () => {
+      try {
+        const res = await fetch(endpoint);
+        if (!res.ok) return;
+        const blob = await res.blob();
+        if (!isMountedRef.current) return;
+        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+        const url = URL.createObjectURL(blob);
+        blobUrlRef.current = url;
+        if (imgRef.current) imgRef.current.src = url;
+      } catch {
+        // Network error — next poll will retry
+      }
+    };
+
+    pollFrame();
+    return setInterval(pollFrame, 50); // ~20fps
+  }, [API_URL]);
+
+  const stopPolling = useCallback(() => {
+    if (topPollerRef.current) { clearInterval(topPollerRef.current); topPollerRef.current = null; }
+    if (bottomPollerRef.current) { clearInterval(bottomPollerRef.current); bottomPollerRef.current = null; }
+    if (topBlobUrlRef.current) { URL.revokeObjectURL(topBlobUrlRef.current); topBlobUrlRef.current = null; }
+    if (bottomBlobUrlRef.current) { URL.revokeObjectURL(bottomBlobUrlRef.current); bottomBlobUrlRef.current = null; }
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
     
-    // Start detection only once when component mounts
     if (!hasStartedRef.current) {
       hasStartedRef.current = true;
-      startDetection('top'); // Start with top camera by default
+      startDetection('top');
     }
     
-    // Cleanup on unmount
     return () => {
       isMountedRef.current = false;
-      
-      // Destroy img elements from DOM to kill MJPEG TCP connections
-      setFeedsVisible(false);
+      stopPolling();
       
       if (statusIntervalRef.current) {
         clearInterval(statusIntervalRef.current);
         statusIntervalRef.current = null;
       }
       
-      // Stop detection on backend (fire and forget - Dashboard handles proper cleanup)
       fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
     };
   }, []);
@@ -78,7 +109,6 @@ const PotholeDetector = ({ onBack }) => {
     try {
       setLoadingMessage(`Starting ${cameraMode === 'both' ? 'dual' : cameraMode} camera detection...`);
       
-      // 15s timeout: self-healing cleanup (~1s) + camera open (up to 10s)
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
       
@@ -91,12 +121,18 @@ const PotholeDetector = ({ onBack }) => {
       clearTimeout(timeout);
       const data = await response.json();
       
-      if (!isMountedRef.current) return; // Component unmounted during fetch
+      if (!isMountedRef.current) return;
       
       if (data.status === 'success') {
-        // Generate new cache key AND remount img elements
-        setFeedKey(Date.now());
-        setFeedsVisible(true);
+        // Start snapshot polling for active camera(s)
+        stopPolling();
+        if (cameraMode === 'top' || cameraMode === 'both') {
+          topPollerRef.current = startPolling('top');
+        }
+        if (cameraMode === 'bottom' || cameraMode === 'both') {
+          bottomPollerRef.current = startPolling('bottom');
+        }
+        
         setViewMode(cameraMode);
         setIsActive(true);
         setLoading(false);
@@ -115,8 +151,7 @@ const PotholeDetector = ({ onBack }) => {
   };
 
   const stopDetection = async () => {
-    // DESTROY img elements from DOM to kill MJPEG TCP connections
-    setFeedsVisible(false);
+    stopPolling();
     
     try {
       const controller = new AbortController();
@@ -134,27 +169,19 @@ const PotholeDetector = ({ onBack }) => {
     setBottomPotholeDetected(false);
   };
 
-  // Handle view mode change — TRUE REFRESH behavior
-  // The critical insight: img.src='' does NOT close browser TCP connections.
-  // Only DESTROYING the DOM element (what refresh does) guarantees connection close.
+  // Handle view mode change — with snapshot polling this is TRIVIAL.
+  // Stop intervals (instant), call /start, start new intervals.
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode || !isActive) return;
     if (isSwitchingRef.current) return;
     isSwitchingRef.current = true;
     
     try {
-      // STEP 1: DESTROY img elements from DOM — kills MJPEG TCP connections
-      setFeedsVisible(false);
+      stopPolling();
       setTopPotholeDetected(false);
       setBottomPotholeDetected(false);
       
-      // STEP 2: Wait for React to flush DOM removal + browser TCP close
-      await new Promise(resolve => setTimeout(resolve, 50));
-      
-      // STEP 3: Call start — backend self-heals (nukes old, starts fresh)
       await startDetection(newMode);
-      
-      // STEP 4: startDetection sets feedKey + feedsVisible=true → new img elements mount
     } finally {
       isSwitchingRef.current = false;
     }
@@ -235,15 +262,12 @@ const PotholeDetector = ({ onBack }) => {
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">TOP VIEW</span>
               </div>
-              {(viewMode === 'top' || viewMode === 'both') && feedsVisible ? (
+              {(viewMode === 'top' || viewMode === 'both') && isActive ? (
                 <img
-                  key={`top-${feedKey}`}
                   ref={topImgRef}
-                  src={`${API_URL}/top_feed?t=${feedKey}`}
                   alt="Top Camera - Pothole Detection"
                   className="w-full h-full object-contain"
                   style={{ display: 'block' }}
-                  onError={(e) => console.error('Top feed error:', e)}
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center bg-gray-900">
@@ -270,15 +294,12 @@ const PotholeDetector = ({ onBack }) => {
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">BOTTOM VIEW</span>
               </div>
-              {(viewMode === 'bottom' || viewMode === 'both') && feedsVisible ? (
+              {(viewMode === 'bottom' || viewMode === 'both') && isActive ? (
                 <img
-                  key={`bottom-${feedKey}`}
                   ref={bottomImgRef}
-                  src={`${API_URL}/bottom_feed?t=${feedKey}`}
                   alt="Bottom Camera - Pothole Detection"
                   className="w-full h-full object-contain"
                   style={{ display: 'block' }}
-                  onError={(e) => console.error('Bottom feed error:', e)}
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center bg-gray-900">

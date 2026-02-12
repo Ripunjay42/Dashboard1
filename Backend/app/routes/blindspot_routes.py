@@ -51,11 +51,25 @@ def get_status():
 
 @blindspot_bp.route('/left_feed', methods=['GET'])
 def left_video_feed():
-    """Left camera video streaming endpoint"""
+    """Left camera video streaming endpoint (MJPEG - legacy)"""
     return blindspot_controller.left_video_feed()
 
 
 @blindspot_bp.route('/right_feed', methods=['GET'])
 def right_video_feed():
-    """Right camera video streaming endpoint"""
+    """Right camera video streaming endpoint (MJPEG - legacy)"""
     return blindspot_controller.right_video_feed()
+
+
+# ─── SNAPSHOT ROUTES (polling-based, used by frontend) ───
+
+@blindspot_bp.route('/left_frame', methods=['GET'])
+def left_frame():
+    """Single JPEG frame from left camera (short-lived request)"""
+    return blindspot_controller.left_snapshot()
+
+
+@blindspot_bp.route('/right_frame', methods=['GET'])
+def right_frame():
+    """Single JPEG frame from right camera (short-lived request)"""
+    return blindspot_controller.right_snapshot()

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { TbArrowLeft } from 'react-icons/tb';
 
 const DMSDetector = ({ onBack }) => {
@@ -10,36 +10,59 @@ const DMSDetector = ({ onBack }) => {
   const [isYawning, setIsYawning] = useState(false);
   const [earValue, setEarValue] = useState(0);
   const [yawnValue, setYawnValue] = useState(0);
-  const [feedKey, setFeedKey] = useState(Date.now()); // Cache buster for video feed
-  const [feedsVisible, setFeedsVisible] = useState(true); // Controls DOM mount/unmount of img element
   const statusIntervalRef = useRef(null);
   const imgRef = useRef(null);
+  const pollerRef = useRef(null);   // Snapshot polling interval
+  const blobUrlRef = useRef(null);  // Track blob URL for cleanup
   const API_URL = 'http://localhost:5000/api/dms';
   const hasStartedRef = useRef(false);
-  const isMountedRef = useRef(true); // Track if component is still mounted
+  const isMountedRef = useRef(true);
+
+  // ─── SNAPSHOT POLLING ───
+  const startPolling = useCallback(() => {
+    const endpoint = `${API_URL}/frame`;
+
+    const pollFrame = async () => {
+      try {
+        const res = await fetch(endpoint);
+        if (!res.ok) return;
+        const blob = await res.blob();
+        if (!isMountedRef.current) return;
+        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+        const url = URL.createObjectURL(blob);
+        blobUrlRef.current = url;
+        if (imgRef.current) imgRef.current.src = url;
+      } catch {
+        // Network error — next poll will retry
+      }
+    };
+
+    pollFrame();
+    return setInterval(pollFrame, 50); // ~20fps
+  }, [API_URL]);
+
+  const stopPolling = useCallback(() => {
+    if (pollerRef.current) { clearInterval(pollerRef.current); pollerRef.current = null; }
+    if (blobUrlRef.current) { URL.revokeObjectURL(blobUrlRef.current); blobUrlRef.current = null; }
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
     
-    // Start detection only once when component mounts
     if (!hasStartedRef.current) {
       hasStartedRef.current = true;
       startDetection();
     }
     
-    // Cleanup on unmount
     return () => {
       isMountedRef.current = false;
-      
-      // Destroy img element from DOM to kill MJPEG TCP connection
-      setFeedsVisible(false);
+      stopPolling();
       
       if (statusIntervalRef.current) {
         clearInterval(statusIntervalRef.current);
         statusIntervalRef.current = null;
       }
       
-      // Stop detection on backend (fire and forget - Dashboard handles proper cleanup)
       fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
     };
   }, []);
@@ -78,7 +101,6 @@ const DMSDetector = ({ onBack }) => {
     try {
       setLoadingMessage('Starting DMS detection...');
       
-      // 15s timeout: self-healing cleanup (~1s) + camera open (up to 10s)
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
       
@@ -91,12 +113,13 @@ const DMSDetector = ({ onBack }) => {
       
       const data = await response.json();
       
-      if (!isMountedRef.current) return; // Component unmounted during fetch
+      if (!isMountedRef.current) return;
       
       if (response.ok && data.status === 'success') {
-        // Generate new cache key AND remount img element
-        setFeedKey(Date.now());
-        setFeedsVisible(true);
+        // Start snapshot polling
+        stopPolling();
+        pollerRef.current = startPolling();
+        
         setIsActive(true);
         setLoading(false);
       } else {
@@ -111,12 +134,7 @@ const DMSDetector = ({ onBack }) => {
   };
 
   const stopDetection = async () => {
-    // DESTROY img element from DOM to kill MJPEG TCP connection
-    // (img.src='' does NOT reliably close browser TCP connections)
-    setFeedsVisible(false);
-    
-    // Wait for React to flush DOM removal + browser TCP close
-    await new Promise(resolve => setTimeout(resolve, 50));
+    stopPolling();
     
     try {
       const controller = new AbortController();
@@ -168,15 +186,12 @@ const DMSDetector = ({ onBack }) => {
 
         {!loading && !error && (
           <>
-            {feedsVisible && (
+            {isActive && (
               <img
-                key={`dms-${feedKey}`}
                 ref={imgRef}
-                src={`${API_URL}/video_feed?t=${feedKey}`}
                 alt="DMS Detection Feed"
                 className="max-w-full max-h-full object-contain"
                 style={{ display: 'block' }}
-                onError={(e) => console.error('DMS feed error:', e)}
               />
             )}
             

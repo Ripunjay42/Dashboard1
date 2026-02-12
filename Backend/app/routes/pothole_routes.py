@@ -58,11 +58,25 @@ def video_feed():
 
 @pothole_bp.route('/top_feed', methods=['GET'])
 def top_feed():
-    """Top camera video streaming endpoint"""
+    """Top camera video streaming endpoint (MJPEG - legacy)"""
     return pothole_controller.top_video_feed()
 
 
 @pothole_bp.route('/bottom_feed', methods=['GET'])
 def bottom_feed():
-    """Bottom camera video streaming endpoint"""
+    """Bottom camera video streaming endpoint (MJPEG - legacy)"""
     return pothole_controller.bottom_video_feed()
+
+
+# ─── SNAPSHOT ROUTES (polling-based, used by frontend) ───
+
+@pothole_bp.route('/top_frame', methods=['GET'])
+def top_frame():
+    """Single JPEG frame from top camera (short-lived request)"""
+    return pothole_controller.top_snapshot()
+
+
+@pothole_bp.route('/bottom_frame', methods=['GET'])
+def bottom_frame():
+    """Single JPEG frame from bottom camera (short-lived request)"""
+    return pothole_controller.bottom_snapshot()

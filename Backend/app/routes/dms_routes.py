@@ -46,5 +46,13 @@ def get_status():
 
 @dms_bp.route('/video_feed', methods=['GET'])
 def video_feed():
-    """Video streaming endpoint"""
+    """Video streaming endpoint (MJPEG - legacy)"""
     return dms_controller.video_feed()
+
+
+# ─── SNAPSHOT ROUTE (polling-based, used by frontend) ───
+
+@dms_bp.route('/frame', methods=['GET'])
+def frame():
+    """Single JPEG frame from DMS camera (short-lived request)"""
+    return dms_controller.snapshot()

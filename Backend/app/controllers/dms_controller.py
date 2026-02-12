@@ -175,3 +175,21 @@ def video_feed():
     """Video streaming route"""
     return Response(generate_frames(),
                     mimetype='multipart/x-mixed-replace; boundary=frame')
+
+
+# ─── SNAPSHOT ENDPOINT (polling-based, no persistent connection) ───
+
+def snapshot():
+    """Return a single JPEG frame from the DMS camera (short-lived request)"""
+    global dms_manager
+    if dms_manager is None or not dms_manager.is_active():
+        return Response(status=204)
+    try:
+        frame_bytes = dms_manager.get_encoded_frame()
+        if frame_bytes is None:
+            return Response(status=204)
+        return Response(frame_bytes, mimetype='image/jpeg',
+                        headers={'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+                                 'Pragma': 'no-cache'})
+    except Exception:
+        return Response(status=204)
