@@ -195,9 +195,7 @@ class PotholeDetector:
                     print(f"❌ Failed to load weights: {e}")
                     raise
             else:
-                print(f"❌❌❌ CRITICAL: Model file not found at {model_path}")
-                print(f"   Pothole detection WILL NOT WORK without the model file!")
-                print(f"   Please check the MODEL_PATH in config.py or set MODEL_PATH environment variable.")
+                print(f"⚠️ Warning: Model file not found at {model_path}")
             
             # Move to device AFTER loading weights with proper error handling
             try:
