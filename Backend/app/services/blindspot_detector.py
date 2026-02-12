@@ -10,10 +10,9 @@ from queue import Queue
 import platform
 
 # Jetson Orin Nano: Prevent segmentation faults
-os.environ['OPENCV_VIDEOIO_PRIORITY_GSTREAMER'] = '1'
 os.environ['OPENCV_VIDEOIO_DEBUG'] = '0'
-# Disable problematic CUDA optimizations on Jetson
 if 'jetson' in platform.processor().lower() or os.path.exists('/etc/nv_tegra_release'):
+    os.environ['OPENCV_VIDEOIO_PRIORITY_GSTREAMER'] = '1'
     os.environ['CUDA_MODULE_LOADING'] = 'LAZY'
     torch.backends.cudnn.enabled = True
     torch.backends.cudnn.benchmark = False  # Disable for stability on Jetson
@@ -735,18 +734,20 @@ class DualCameraManager:
             
             # Grab frames using local cap ref (safe if stop() releases camera mid-loop)
             try:
-                cap.grab()  # Discard potentially stale frame
-                
-                # Quick stop check between grabs (prevents blocking on second grab)
-                if self._stop_event.is_set():
-                    break
-                
-                if not cap.grab():
-                    if self._stop_event.wait(timeout=0.001):
+                if self.is_jetson:
+                    # Jetson: double-grab to discard stale buffered frame
+                    cap.grab()  # Discard potentially stale frame
+                    if self._stop_event.is_set():
                         break
-                    continue
-                
-                ret, frame = cap.retrieve()
+                    if not cap.grab():
+                        if self._stop_event.wait(timeout=0.001):
+                            break
+                        continue
+                    ret, frame = cap.retrieve()
+                else:
+                    # NUC/PC: simple read — USB cameras are slower, double-grab
+                    # consumes the only available frame causing the 2nd to fail
+                    ret, frame = cap.read()
             except Exception:
                 # Camera was released by stop() - exit gracefully
                 break
@@ -821,18 +822,20 @@ class DualCameraManager:
             
             # Grab frames using local cap ref (safe if stop() releases camera mid-loop)
             try:
-                cap.grab()  # Discard potentially stale frame
-                
-                # Quick stop check between grabs (prevents blocking on second grab)
-                if self._stop_event.is_set():
-                    break
-                
-                if not cap.grab():
-                    if self._stop_event.wait(timeout=0.001):
+                if self.is_jetson:
+                    # Jetson: double-grab to discard stale buffered frame
+                    cap.grab()  # Discard potentially stale frame
+                    if self._stop_event.is_set():
                         break
-                    continue
-                
-                ret, frame = cap.retrieve()
+                    if not cap.grab():
+                        if self._stop_event.wait(timeout=0.001):
+                            break
+                        continue
+                    ret, frame = cap.retrieve()
+                else:
+                    # NUC/PC: simple read — USB cameras are slower, double-grab
+                    # consumes the only available frame causing the 2nd to fail
+                    ret, frame = cap.read()
             except Exception:
                 # Camera was released by stop() - exit gracefully
                 break

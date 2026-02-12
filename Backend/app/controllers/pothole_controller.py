@@ -384,3 +384,40 @@ def bottom_snapshot():
                                  'Pragma': 'no-cache'})
     except Exception:
         return Response(status=204)
+
+
+def debug_info():
+    """Debug endpoint — returns detailed camera/thread/frame state"""
+    global camera_manager
+    if camera_manager is None:
+        return jsonify({'status': 'no_manager', 'message': 'camera_manager is None'})
+    
+    mgr = camera_manager
+    info = {
+        'is_running': mgr.is_running,
+        'is_active': mgr.is_active(),
+        'camera_mode': mgr.camera_mode,
+        'is_jetson': mgr.is_jetson,
+        'top_cam_id': mgr.top_cam_id,
+        'bottom_cam_id': mgr.bottom_cam_id,
+        'top_cap': {
+            'exists': mgr.top_cap is not None,
+            'isOpened': mgr.top_cap.isOpened() if mgr.top_cap else False,
+        },
+        'bottom_cap': {
+            'exists': mgr.bottom_cap is not None,
+            'isOpened': mgr.bottom_cap.isOpened() if mgr.bottom_cap else False,
+        },
+        'top_encoded_frame': mgr.top_encoded_frame is not None,
+        'top_encoded_frame_size': len(mgr.top_encoded_frame) if mgr.top_encoded_frame else 0,
+        'bottom_encoded_frame': mgr.bottom_encoded_frame is not None,
+        'bottom_encoded_frame_size': len(mgr.bottom_encoded_frame) if mgr.bottom_encoded_frame else 0,
+        'top_video_thread_alive': mgr._top_video_thread.is_alive() if mgr._top_video_thread else False,
+        'top_ai_thread_alive': mgr._top_ai_thread.is_alive() if mgr._top_ai_thread else False,
+        'bottom_video_thread_alive': mgr._bottom_video_thread.is_alive() if mgr._bottom_video_thread else False,
+        'bottom_ai_thread_alive': mgr._bottom_ai_thread.is_alive() if mgr._bottom_ai_thread else False,
+        'detector_loaded': mgr.detector is not None,
+        'detector_device': mgr.detector.device if mgr.detector and hasattr(mgr.detector, 'device') else 'unknown',
+        'stop_event_set': mgr._stop_event.is_set(),
+    }
+    return jsonify(info)
