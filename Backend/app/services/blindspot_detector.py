@@ -507,120 +507,6 @@ class DualCameraManager:
         print(f"   Found {len(available_cameras)} camera(s): {available_cameras}")
         return available_cameras
     
-    def _is_capture_device(self, dev_num):
-        """
-        Check if /dev/videoN is a real V4L2 capture device (not a metadata node).
-        On many Linux systems, each camera creates 2 nodes: capture + metadata.
-        """
-        try:
-            import subprocess
-            result = subprocess.run(
-                ['v4l2-ctl', '-d', f'/dev/video{dev_num}', '--all'],
-                capture_output=True, text=True, timeout=3
-            )
-            return 'Video Capture' in result.stdout
-        except Exception:
-            # v4l2-ctl not available — fallback: try opening with OpenCV
-            return True  # Let OpenCV test decide
-
-    def _open_nuc_camera(self, camera_id, side, backend, exclude_ids=None, skip_autoscan=False):
-        """
-        Open a camera on NUC (non-Jetson Linux) with validation and auto-scan fallback.
-        
-        Problem: On NUC, the configured camera ID (e.g., 6) may not exist if
-        camera_config.json is missing or cameras are on different indexes.
-        
-        Solution:
-        1. Try the configured camera_id with multiple backends (V4L2, CAP_ANY)
-        2. If that fails AND skip_autoscan is False, scan /dev/video* devices
-           to find available cameras (filtering out non-capture metadata nodes)
-        3. Open the first working camera not in exclude_ids
-        
-        Args:
-            camera_id: Configured camera index to try first
-            side: 'left' or 'right' (for logging and ID update)
-            backend: Default OpenCV backend
-            exclude_ids: List of camera indexes to skip in auto-scan
-            skip_autoscan: If True, only try the configured ID (no fallback scan).
-                           Used in 'both' mode to prevent stealing the other side's camera.
-        """
-        from app.services.camera_manager import timeout_read
-        
-        if exclude_ids is None:
-            exclude_ids = []
-        
-        is_linux = platform.system() == "Linux"
-        
-        # Determine backends to try
-        if is_linux:
-            backends_to_try = [cv2.CAP_V4L2, cv2.CAP_ANY]
-        else:
-            backends_to_try = [backend, cv2.CAP_ANY]
-        
-        # ── STEP 1: Try the configured camera ID ──
-        for try_backend in backends_to_try:
-            try:
-                cap = cv2.VideoCapture(camera_id, try_backend)
-                if cap.isOpened():
-                    ret, frame = timeout_read(cap, timeout=3.0)
-                    if ret and frame is not None:
-                        backend_name = 'V4L2' if try_backend == cv2.CAP_V4L2 else 'CAP_ANY'
-                        print(f"   ✓ {side.upper()} camera opened (ID: {camera_id}, backend: {backend_name})")
-                        return cap
-                cap.release()
-            except Exception as e:
-                print(f"   ⚠️ {side.upper()} camera ID {camera_id} failed ({e})")
-        
-        if skip_autoscan:
-            print(f"   ❌ {side.upper()} camera ID {camera_id} not available (auto-scan disabled in 'both' mode)")
-            return cv2.VideoCapture()
-        
-        print(f"   ❌ {side.upper()} camera ID {camera_id} not available, scanning for alternatives...")
-        
-        # ── STEP 2: Auto-scan for available cameras ──
-        scan_range = []
-        if is_linux:
-            # On Linux, scan /dev/video* devices — filter out non-capture nodes
-            import glob, re
-            for dev in sorted(glob.glob('/dev/video*')):
-                match = re.search(r'(\d+)$', dev)
-                if match:
-                    dev_num = int(match.group(1))
-                    if dev_num not in exclude_ids and dev_num != camera_id:
-                        # Filter out metadata nodes (not real capture devices)
-                        if self._is_capture_device(dev_num):
-                            scan_range.append(dev_num)
-                        else:
-                            print(f"   ⏭️ Skipping /dev/video{dev_num} (not a capture device)")
-        else:
-            # Windows: scan indexes 0-9
-            scan_range = [i for i in range(10) if i not in exclude_ids and i != camera_id]
-        
-        print(f"   🔍 Scanning capture devices: {scan_range}")
-        
-        for scan_id in scan_range:
-            for try_backend in backends_to_try:
-                try:
-                    cap = cv2.VideoCapture(scan_id, try_backend)
-                    if cap.isOpened():
-                        ret, frame = timeout_read(cap, timeout=3.0)
-                        if ret and frame is not None:
-                            backend_name = 'V4L2' if try_backend == cv2.CAP_V4L2 else 'CAP_ANY'
-                            print(f"   ✓ {side.upper()} camera found at index {scan_id} (backend: {backend_name})")
-                            # Update the stored ID so future references use the correct index
-                            if side == 'left':
-                                self.left_cam_id = scan_id
-                            else:
-                                self.right_cam_id = scan_id
-                            return cap
-                    cap.release()
-                except:
-                    pass
-        
-        print(f"   ❌ No working camera found for {side.upper()} side")
-        # Return a non-opened capture so the caller's validation catches it
-        return cv2.VideoCapture()
-
     def _open_cameras(self):
         """Open cameras based on camera_mode: 'left', 'right', or 'both'"""
         from app.services.camera_manager import timeout_read
@@ -665,7 +551,7 @@ class DualCameraManager:
                     except:
                         pass
             else:
-                self.left_cap = self._open_nuc_camera(self.left_cam_id, 'left', backend)
+                self.left_cap = cv2.VideoCapture(self.left_cam_id, backend)
             
             self.right_cap = None  # No right camera in left-only mode
             self.dual_camera_mode = False
@@ -689,7 +575,7 @@ class DualCameraManager:
                     except:
                         pass
             else:
-                self.right_cap = self._open_nuc_camera(self.right_cam_id, 'right', backend)
+                self.right_cap = cv2.VideoCapture(self.right_cam_id, backend)
             
             self.left_cap = None  # No left camera in right-only mode
             self.dual_camera_mode = False
@@ -731,41 +617,8 @@ class DualCameraManager:
                     except:
                         pass
             else:
-                # ── NUC 'both' mode: 2-phase open to prevent cameras stealing each other ──
-                # PHASE 1: Try BOTH configured IDs directly (no auto-scan).
-                #   This prevents left's auto-scan from grabbing the right camera's device.
-                print(f"   Phase 1: Trying configured IDs directly (left={self.left_cam_id}, right={self.right_cam_id})...")
-                self.left_cap = self._open_nuc_camera(self.left_cam_id, 'left', backend, 
-                                                      exclude_ids=[self.right_cam_id], skip_autoscan=True)
-                self.right_cap = self._open_nuc_camera(self.right_cam_id, 'right', backend, 
-                                                       exclude_ids=[self.left_cam_id], skip_autoscan=True)
-                
-                # PHASE 2: If either failed, auto-scan ONLY for the failed side,
-                #   excluding the index that the successful side is using.
-                left_ok = self.left_cap and self.left_cap.isOpened()
-                right_ok = self.right_cap and self.right_cap.isOpened()
-                
-                if not left_ok and not right_ok:
-                    # Both configured IDs failed — auto-scan for both, left first
-                    print(f"   Phase 2: Both configured IDs failed, auto-scanning...")
-                    self.left_cap = self._open_nuc_camera(self.left_cam_id, 'left', backend,
-                                                          exclude_ids=[self.right_cam_id])
-                    left_ok = self.left_cap and self.left_cap.isOpened()
-                    exclude_for_right = [self.left_cam_id] if left_ok else []
-                    self.right_cap = self._open_nuc_camera(self.right_cam_id, 'right', backend,
-                                                           exclude_ids=exclude_for_right)
-                elif not left_ok:
-                    # Only left failed — auto-scan for left, exclude right's working index
-                    print(f"   Phase 2: Left failed, auto-scanning (excluding right={self.right_cam_id})...")
-                    self.left_cap = self._open_nuc_camera(self.left_cam_id, 'left', backend,
-                                                          exclude_ids=[self.right_cam_id])
-                elif not right_ok:
-                    # Only right failed — auto-scan for right, exclude left's working index
-                    print(f"   Phase 2: Right failed, auto-scanning (excluding left={self.left_cam_id})...")
-                    self.right_cap = self._open_nuc_camera(self.right_cam_id, 'right', backend,
-                                                           exclude_ids=[self.left_cam_id])
-                else:
-                    print(f"   ✓ Both cameras opened on first try")
+                self.left_cap = cv2.VideoCapture(self.left_cam_id, backend)
+                self.right_cap = cv2.VideoCapture(self.right_cam_id, backend)
             
             self.dual_camera_mode = True
         
