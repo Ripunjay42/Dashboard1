@@ -550,6 +550,20 @@ class DualCameraManager:
                         self.left_cap.release()
                     except:
                         pass
+            elif platform.system() == "Linux":
+                # Intel NUC / generic Linux — V4L2 first, then CAP_ANY
+                for b in [cv2.CAP_V4L2, cv2.CAP_ANY]:
+                    try:
+                        cap = cv2.VideoCapture(self.left_cam_id, b)
+                        if cap.isOpened():
+                            ret, frame = timeout_read(cap, timeout=3.0)
+                            if ret and frame is not None:
+                                self.left_cap = cap
+                                print(f"   ✓ Left camera opened successfully (backend={b})")
+                                break
+                        cap.release()
+                    except:
+                        pass
             else:
                 self.left_cap = cv2.VideoCapture(self.left_cam_id, backend)
             
@@ -572,6 +586,20 @@ class DualCameraManager:
                                 print(f"   ✓ Right camera opened successfully")
                                 break
                         self.right_cap.release()
+                    except:
+                        pass
+            elif platform.system() == "Linux":
+                # Intel NUC / generic Linux — V4L2 first, then CAP_ANY
+                for b in [cv2.CAP_V4L2, cv2.CAP_ANY]:
+                    try:
+                        cap = cv2.VideoCapture(self.right_cam_id, b)
+                        if cap.isOpened():
+                            ret, frame = timeout_read(cap, timeout=3.0)
+                            if ret and frame is not None:
+                                self.right_cap = cap
+                                print(f"   ✓ Right camera opened successfully (backend={b})")
+                                break
+                        cap.release()
                     except:
                         pass
             else:
@@ -616,7 +644,45 @@ class DualCameraManager:
                         self.right_cap.release()
                     except:
                         pass
+            elif platform.system() == "Linux":
+                # Intel NUC / generic Linux — use V4L2 first, then CAP_ANY
+                # Open each camera with backend fallback + test read verification
+                backends = [cv2.CAP_V4L2, cv2.CAP_ANY]
+                
+                # Open left camera
+                self.left_cap = None
+                for b in backends:
+                    try:
+                        cap = cv2.VideoCapture(self.left_cam_id, b)
+                        if cap.isOpened():
+                            ret, frame = timeout_read(cap, timeout=3.0)
+                            if ret and frame is not None:
+                                self.left_cap = cap
+                                print(f"   ✓ Left camera opened (backend={b})")
+                                break
+                        cap.release()
+                    except:
+                        pass
+                
+                # Small delay to let V4L2 settle before opening second camera
+                time.sleep(0.2)
+                
+                # Open right camera
+                self.right_cap = None
+                for b in backends:
+                    try:
+                        cap = cv2.VideoCapture(self.right_cam_id, b)
+                        if cap.isOpened():
+                            ret, frame = timeout_read(cap, timeout=3.0)
+                            if ret and frame is not None:
+                                self.right_cap = cap
+                                print(f"   ✓ Right camera opened (backend={b})")
+                                break
+                        cap.release()
+                    except:
+                        pass
             else:
+                # Windows
                 self.left_cap = cv2.VideoCapture(self.left_cam_id, backend)
                 self.right_cap = cv2.VideoCapture(self.right_cam_id, backend)
             
