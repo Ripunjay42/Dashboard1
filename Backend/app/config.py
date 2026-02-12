@@ -44,10 +44,10 @@ class Config:
         DMS_CAMERA_ID = int(os.environ.get('DMS_CAMERA_ID', 8))
     else:
         TOP_CAMERA_ID = int(os.environ.get('TOP_CAMERA_ID', 0))
-        BOTTOM_CAMERA_ID = int(os.environ.get('BOTTOM_CAMERA_ID', 1))
-        LEFT_CAMERA_ID = int(os.environ.get('LEFT_CAMERA_ID', 2))
-        RIGHT_CAMERA_ID = int(os.environ.get('RIGHT_CAMERA_ID', 3))
-        DMS_CAMERA_ID = int(os.environ.get('DMS_CAMERA_ID', 4))
+        BOTTOM_CAMERA_ID = int(os.environ.get('BOTTOM_CAMERA_ID', 2))
+        LEFT_CAMERA_ID = int(os.environ.get('LEFT_CAMERA_ID', 4))
+        RIGHT_CAMERA_ID = int(os.environ.get('RIGHT_CAMERA_ID', 6))
+        DMS_CAMERA_ID = int(os.environ.get('DMS_CAMERA_ID', 8))
     
     @staticmethod
     def resolve_camera_ids():
