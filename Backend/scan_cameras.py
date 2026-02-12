@@ -98,11 +98,7 @@ def scan_cameras():
             continue
         dev_num = int(match.group(1))
         
-        # Only even-numbered devices (capture nodes on Jetson)
-        if dev_num % 2 != 0:
-            continue
-        
-        # Verify it's a capture device
+        # Verify it's a capture device (works on both Jetson and Intel NUC)
         try:
             result = subprocess.run(
                 ['v4l2-ctl', '-d', dev, '--all'],
