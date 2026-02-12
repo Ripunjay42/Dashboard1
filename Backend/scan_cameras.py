@@ -92,14 +92,21 @@ def scan_cameras():
         return cameras
     
     # Linux/Jetson: scan /dev/video* with udevadm
+    jetson_device = is_jetson()
+    if jetson_device:
+        print("  (Jetson mode — checking even-numbered capture devices)")
+    else:
+        print("  (Linux mode — checking all video devices)")
+    
     for dev in sorted(glob.glob('/dev/video*')):
         match = re.search(r'(\d+)$', dev)
         if not match:
             continue
         dev_num = int(match.group(1))
         
-        # Only even-numbered devices (capture nodes on Jetson)
-        if dev_num % 2 != 0:
+        # Only even-numbered devices on Jetson (capture nodes)
+        # On Intel NUC/other Linux, check all devices
+        if jetson_device and dev_num % 2 != 0:
             continue
         
         # Verify it's a capture device
