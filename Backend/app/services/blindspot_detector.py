@@ -507,6 +507,87 @@ class DualCameraManager:
         print(f"   Found {len(available_cameras)} camera(s): {available_cameras}")
         return available_cameras
     
+    def _open_nuc_camera(self, camera_id, side, backend, exclude_ids=None):
+        """
+        Open a camera on NUC (non-Jetson Linux) with validation and auto-scan fallback.
+        
+        Problem: On NUC, the configured camera ID (e.g., 6) may not exist if
+        camera_config.json is missing or cameras are on different indexes.
+        
+        Solution:
+        1. Try the configured camera_id with multiple backends (V4L2, CAP_ANY)
+        2. If that fails, scan all /dev/video* devices to find available cameras
+        3. Open the first working camera not in exclude_ids
+        """
+        from app.services.camera_manager import timeout_read
+        
+        if exclude_ids is None:
+            exclude_ids = []
+        
+        is_linux = platform.system() == "Linux"
+        
+        # Determine backends to try
+        if is_linux:
+            backends_to_try = [cv2.CAP_V4L2, cv2.CAP_ANY]
+        else:
+            backends_to_try = [backend, cv2.CAP_ANY]
+        
+        # ── STEP 1: Try the configured camera ID ──
+        for try_backend in backends_to_try:
+            try:
+                cap = cv2.VideoCapture(camera_id, try_backend)
+                if cap.isOpened():
+                    ret, frame = timeout_read(cap, timeout=3.0)
+                    if ret and frame is not None:
+                        backend_name = 'V4L2' if try_backend == cv2.CAP_V4L2 else 'CAP_ANY'
+                        print(f"   ✓ {side.upper()} camera opened (ID: {camera_id}, backend: {backend_name})")
+                        return cap
+                cap.release()
+            except Exception as e:
+                print(f"   ⚠️ {side.upper()} camera ID {camera_id} failed ({e})")
+        
+        print(f"   ❌ {side.upper()} camera ID {camera_id} not available, scanning for alternatives...")
+        
+        # ── STEP 2: Auto-scan for available cameras ──
+        scan_range = []
+        if is_linux:
+            # On Linux, scan /dev/video* devices
+            import glob, re
+            for dev in sorted(glob.glob('/dev/video*')):
+                match = re.search(r'(\d+)$', dev)
+                if match:
+                    dev_num = int(match.group(1))
+                    if dev_num not in exclude_ids and dev_num != camera_id:
+                        scan_range.append(dev_num)
+        else:
+            # Windows: scan indexes 0-9
+            scan_range = [i for i in range(10) if i not in exclude_ids and i != camera_id]
+        
+        print(f"   🔍 Scanning camera indexes: {scan_range}")
+        
+        for scan_id in scan_range:
+            for try_backend in backends_to_try:
+                try:
+                    cap = cv2.VideoCapture(scan_id, try_backend)
+                    if cap.isOpened():
+                        ret, frame = timeout_read(cap, timeout=3.0)
+                        if ret and frame is not None:
+                            backend_name = 'V4L2' if try_backend == cv2.CAP_V4L2 else 'CAP_ANY'
+                            print(f"   ✓ {side.upper()} camera found at index {scan_id} (backend: {backend_name})")
+                            # Update the stored ID so future references use the correct index
+                            if side == 'left':
+                                self.left_cam_id = scan_id
+                            else:
+                                self.right_cam_id = scan_id
+                            return cap
+                    cap.release()
+                except:
+                    pass
+        
+        print(f"   ❌ No working camera found for {side.upper()} side")
+        # Return a non-opened capture so the caller's validation catches it
+        return cv2.VideoCapture()
+
     def _open_cameras(self):
         """Open cameras based on camera_mode: 'left', 'right', or 'both'"""
         from app.services.camera_manager import timeout_read
@@ -551,7 +632,7 @@ class DualCameraManager:
                     except:
                         pass
             else:
-                self.left_cap = cv2.VideoCapture(self.left_cam_id, backend)
+                self.left_cap = self._open_nuc_camera(self.left_cam_id, 'left', backend)
             
             self.right_cap = None  # No right camera in left-only mode
             self.dual_camera_mode = False
@@ -575,7 +656,7 @@ class DualCameraManager:
                     except:
                         pass
             else:
-                self.right_cap = cv2.VideoCapture(self.right_cam_id, backend)
+                self.right_cap = self._open_nuc_camera(self.right_cam_id, 'right', backend)
             
             self.left_cap = None  # No left camera in right-only mode
             self.dual_camera_mode = False
@@ -617,8 +698,12 @@ class DualCameraManager:
                     except:
                         pass
             else:
-                self.left_cap = cv2.VideoCapture(self.left_cam_id, backend)
-                self.right_cap = cv2.VideoCapture(self.right_cam_id, backend)
+                self.left_cap = self._open_nuc_camera(self.left_cam_id, 'left', backend)
+                # For 'both' mode, exclude the left camera's index so right doesn't grab it
+                left_index = None
+                if self.left_cap and self.left_cap.isOpened():
+                    left_index = self.left_cam_id  # Track which index left is using
+                self.right_cap = self._open_nuc_camera(self.right_cam_id, 'right', backend, exclude_ids=[left_index] if left_index is not None else [])
             
             self.dual_camera_mode = True
         
