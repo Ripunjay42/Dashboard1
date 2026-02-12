@@ -65,6 +65,91 @@ def get_device_properties(dev_path):
     return props
 
 
+def _get_primary_capture_devices():
+    """
+    Use 'v4l2-ctl --list-devices' to get one /dev/video* node per physical camera.
+    
+    Output format:
+        Camera Name (usb-xxxx):
+            /dev/video0
+            /dev/video1
+        
+    We take only the FIRST /dev/video* per group (the capture node).
+    The second is typically a metadata node.
+    """
+    try:
+        result = subprocess.run(
+            ['v4l2-ctl', '--list-devices'],
+            capture_output=True, text=True, timeout=10
+        )
+        if result.returncode != 0:
+            return []
+        
+        primary_devs = []
+        lines = result.stdout.strip().split('\n')
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            # Camera header line (not indented, ends with ':')
+            if line.strip() and not line.startswith('\t') and not line.startswith(' '):
+                # Next lines are device nodes (indented with tab or spaces)
+                i += 1
+                first_video_dev = None
+                while i < len(lines) and (lines[i].startswith('\t') or lines[i].startswith(' ')):
+                    dev_path = lines[i].strip()
+                    if dev_path.startswith('/dev/video') and first_video_dev is None:
+                        first_video_dev = dev_path
+                    i += 1
+                if first_video_dev:
+                    primary_devs.append(first_video_dev)
+            else:
+                i += 1
+        
+        return sorted(primary_devs)
+    except FileNotFoundError:
+        return []
+    except Exception:
+        return []
+
+
+def _opencv_probe_devices():
+    """
+    Fallback: probe /dev/video* devices with OpenCV when v4l2-ctl is not available.
+    Uses udevadm ID_PATH to deduplicate (same physical camera = same ID_PATH).
+    """
+    import cv2
+    seen_paths = set()
+    devices = []
+    
+    for dev in sorted(glob.glob('/dev/video*')):
+        match = re.search(r'(\d+)$', dev)
+        if not match:
+            continue
+        dev_num = int(match.group(1))
+        
+        # Check udevadm ID_PATH to skip duplicate nodes from same camera
+        props = get_device_properties(dev)
+        id_path = props.get('ID_PATH', '')
+        if id_path and id_path in seen_paths:
+            continue  # Already found this physical camera
+        
+        try:
+            cap = cv2.VideoCapture(dev_num)
+            if cap.isOpened():
+                ret, frame = cap.read()
+                cap.release()
+                if ret and frame is not None:
+                    devices.append(dev)
+                    if id_path:
+                        seen_paths.add(id_path)
+            else:
+                cap.release()
+        except Exception:
+            pass
+    
+    return devices
+
+
 def scan_cameras():
     """Scan all connected video capture devices"""
     cameras = []
@@ -94,52 +179,24 @@ def scan_cameras():
                 cap.release()
         return cameras
     
-    # Linux/Jetson: scan /dev/video* with udevadm
-    all_devs = sorted(glob.glob('/dev/video*'))
-    print(f"  All /dev/video* devices found: {[os.path.basename(d) for d in all_devs]}")
+    # Linux/Jetson/NUC: Use v4l2-ctl --list-devices to get ONE node per physical camera
+    # Each USB camera creates 2 /dev/video* nodes (capture + metadata).
+    # --list-devices groups them by physical camera — we take only the first node per group.
+    capture_devs = _get_primary_capture_devices()
     
-    for dev in all_devs:
+    if capture_devs:
+        print(f"  Primary capture devices: {[os.path.basename(d) for d in capture_devs]}")
+    else:
+        # Fallback: probe all /dev/video* with OpenCV
+        print("  ⚠️  v4l2-ctl --list-devices failed, falling back to OpenCV probe...")
+        capture_devs = _opencv_probe_devices()
+        print(f"  OpenCV found devices: {[os.path.basename(d) for d in capture_devs]}")
+    
+    for dev in capture_devs:
         match = re.search(r'(\d+)$', dev)
         if not match:
             continue
         dev_num = int(match.group(1))
-        
-        # Verify it's a capture device (works on both Jetson and Intel NUC)
-        is_capture = False
-        try:
-            result = subprocess.run(
-                ['v4l2-ctl', '-d', dev, '--all'],
-                capture_output=True, text=True, timeout=5
-            )
-            if 'Video Capture' in result.stdout:
-                is_capture = True
-            else:
-                print(f"  ⏭️  {dev} — not a capture device (metadata/output node), skipping")
-        except FileNotFoundError:
-            # v4l2-ctl not installed — fall back to OpenCV probe
-            print(f"  ⚠️  v4l2-ctl not found, trying OpenCV for {dev}...")
-            try:
-                import cv2
-                cap = cv2.VideoCapture(dev_num)
-                if cap.isOpened():
-                    ret, frame = cap.read()
-                    if ret and frame is not None:
-                        is_capture = True
-                        h, w = frame.shape[:2]
-                        print(f"  ✅ {dev} — opened via OpenCV ({w}x{h})")
-                    cap.release()
-                else:
-                    cap.release()
-            except Exception:
-                pass
-            if not is_capture:
-                print(f"  ⏭️  {dev} — could not open, skipping")
-        except Exception as e:
-            print(f"  ⏭️  {dev} — error checking: {e}, skipping")
-            continue
-        
-        if not is_capture:
-            continue
         
         props = get_device_properties(dev)
         

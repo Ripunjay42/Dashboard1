@@ -57,55 +57,88 @@ def _get_device_properties(dev_path):
     return props
 
 
+def _get_primary_capture_devices():
+    """
+    Use 'v4l2-ctl --list-devices' to get one /dev/video* node per physical camera.
+    Each USB camera creates 2 /dev/video* nodes (capture + metadata).
+    --list-devices groups them — we take only the first /dev/video* per group.
+    """
+    try:
+        result = subprocess.run(
+            ['v4l2-ctl', '--list-devices'],
+            capture_output=True, text=True, timeout=10
+        )
+        if result.returncode != 0:
+            return []
+        
+        primary_devs = []
+        lines = result.stdout.strip().split('\n')
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            if line.strip() and not line.startswith('\t') and not line.startswith(' '):
+                i += 1
+                first_video_dev = None
+                while i < len(lines) and (lines[i].startswith('\t') or lines[i].startswith(' ')):
+                    dev_path = lines[i].strip()
+                    if dev_path.startswith('/dev/video') and first_video_dev is None:
+                        first_video_dev = dev_path
+                    i += 1
+                if first_video_dev:
+                    primary_devs.append(first_video_dev)
+            else:
+                i += 1
+        
+        return sorted(primary_devs)
+    except Exception:
+        return []
+
+
 def _scan_all_cameras():
     """
     Scan all connected video capture devices and return their identities.
-    Returns list of dicts with device info.
+    Returns list of dicts with device info (one per physical camera).
     """
     cameras = []
     
-    for dev in sorted(glob.glob('/dev/video*')):
-        # Extract device number
-        match = re.search(r'(\d+)$', dev)
-        if not match:
-            continue
-        dev_num = int(match.group(1))
-        
-        # Verify it's a video capture device (not metadata/output)
-        is_capture = False
-        try:
-            result = subprocess.run(
-                ['v4l2-ctl', '-d', dev, '--all'],
-                capture_output=True, text=True, timeout=5
-            )
-            if 'Video Capture' in result.stdout:
-                is_capture = True
-        except FileNotFoundError:
-            # v4l2-ctl not installed — fall back to OpenCV probe
+    # Get one device node per physical camera
+    capture_devs = _get_primary_capture_devices()
+    
+    if not capture_devs:
+        # Fallback: probe all /dev/video*, deduplicate by ID_PATH
+        seen_paths = set()
+        for dev in sorted(glob.glob('/dev/video*')):
+            match = re.search(r'(\d+)$', dev)
+            if not match:
+                continue
+            dev_num = int(match.group(1))
+            props = _get_device_properties(dev)
+            id_path = props.get('ID_PATH', '')
+            if id_path and id_path in seen_paths:
+                continue
             try:
                 import cv2
                 cap = cv2.VideoCapture(dev_num)
                 if cap.isOpened():
                     ret, frame = cap.read()
-                    if ret and frame is not None:
-                        is_capture = True
                     cap.release()
+                    if ret and frame is not None:
+                        capture_devs.append(dev)
+                        if id_path:
+                            seen_paths.add(id_path)
                 else:
                     cap.release()
             except Exception:
                 pass
-        except Exception:
-            pass
-        
-        if not is_capture:
+    
+    for dev in capture_devs:
+        match = re.search(r'(\d+)$', dev)
+        if not match:
             continue
+        dev_num = int(match.group(1))
         
         props = _get_device_properties(dev)
         
-        # Build a unique identity fingerprint
-        # ID_PATH = physical USB port path (unique per port, even on hubs)
-        # ID_VENDOR_ID + ID_MODEL_ID = camera hardware identity
-        # ID_SERIAL_SHORT = serial number (if camera has one)
         camera_info = {
             'device': dev,
             'index': dev_num,

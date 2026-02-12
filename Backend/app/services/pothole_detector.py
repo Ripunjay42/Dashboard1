@@ -55,7 +55,14 @@ class DecoderBlock(torch.nn.Module):
 class UNetResNet50(torch.nn.Module):
     def __init__(self):
         super().__init__()
-        resnet = torch.hub.load("pytorch/vision:v0.10.0", "resnet50", weights=None)
+        # Use torchvision directly (no internet needed, unlike torch.hub.load)
+        try:
+            from torchvision.models import resnet50
+            resnet = resnet50(weights=None)
+        except TypeError:
+            # Older torchvision versions use 'pretrained' instead of 'weights'
+            from torchvision.models import resnet50
+            resnet = resnet50(pretrained=False)
 
         self.encoder = torch.nn.ModuleDict({
             "conv1": resnet.conv1,
@@ -195,7 +202,11 @@ class PotholeDetector:
                     print(f"❌ Failed to load weights: {e}")
                     raise
             else:
-                print(f"⚠️ Warning: Model file not found at {model_path}")
+                raise FileNotFoundError(
+                    f"❌ Pothole model file NOT FOUND: {model_path}\n"
+                    f"   Please copy your trained model to this path, or set MODEL_PATH env variable.\n"
+                    f"   Example: export MODEL_PATH=/path/to/retrained_best_model_v5.pth"
+                )
             
             # Move to device AFTER loading weights with proper error handling
             try:
@@ -421,15 +432,12 @@ def get_camera_pipeline(camera_id=0):
         ]
     
     elif system == "Linux":
-        print("🐧 Linux detected - Using V4L2 GStreamer")
-        gst = (
-            f"v4l2src device=/dev/video{camera_id} ! "
-            "video/x-raw, width=640, height=480, framerate=30/1 ! "
-            "videoconvert ! "
-            "video/x-raw, format=BGR ! "
-            "appsink drop=true max-buffers=2"
-        )
-        return [(gst, cv2.CAP_GSTREAMER), (camera_id, cv2.CAP_V4L2)]
+        print("🐧 Linux detected - Using V4L2")
+        return [
+            (camera_id, cv2.CAP_V4L2),      # V4L2 first (proven to work)
+            (camera_id, cv2.CAP_ANY),        # CAP_ANY as backup
+            (camera_id, None)                # Direct index (last resort)
+        ]
     
     else:
         print("🪟 Windows detected - Using DirectShow")
