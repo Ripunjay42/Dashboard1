@@ -72,14 +72,32 @@ def _scan_all_cameras():
         dev_num = int(match.group(1))
         
         # Verify it's a video capture device (not metadata/output)
+        is_capture = False
         try:
             result = subprocess.run(
                 ['v4l2-ctl', '-d', dev, '--all'],
                 capture_output=True, text=True, timeout=5
             )
-            if 'Video Capture' not in result.stdout:
-                continue
+            if 'Video Capture' in result.stdout:
+                is_capture = True
+        except FileNotFoundError:
+            # v4l2-ctl not installed — fall back to OpenCV probe
+            try:
+                import cv2
+                cap = cv2.VideoCapture(dev_num)
+                if cap.isOpened():
+                    ret, frame = cap.read()
+                    if ret and frame is not None:
+                        is_capture = True
+                    cap.release()
+                else:
+                    cap.release()
+            except Exception:
+                pass
         except Exception:
+            pass
+        
+        if not is_capture:
             continue
         
         props = _get_device_properties(dev)

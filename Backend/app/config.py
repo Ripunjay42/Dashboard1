@@ -34,20 +34,14 @@ class Config:
     #   If you swap/replace a camera, just re-run `python scan_cameras.py`.
     
     # Default fallback camera IDs (used when camera_config.json is not set up)
-    # Jetson: each USB camera creates 2 device nodes → even-numbered (0,2,4,6,8)
-    # Intel NUC / generic Linux: sequential device numbering (0,1,2,3,4)
-    if IS_JETSON:
-        TOP_CAMERA_ID = int(os.environ.get('TOP_CAMERA_ID', 0))
-        BOTTOM_CAMERA_ID = int(os.environ.get('BOTTOM_CAMERA_ID', 2))
-        LEFT_CAMERA_ID = int(os.environ.get('LEFT_CAMERA_ID', 4))
-        RIGHT_CAMERA_ID = int(os.environ.get('RIGHT_CAMERA_ID', 6))
-        DMS_CAMERA_ID = int(os.environ.get('DMS_CAMERA_ID', 8))
-    else:
-        TOP_CAMERA_ID = int(os.environ.get('TOP_CAMERA_ID', 0))
-        BOTTOM_CAMERA_ID = int(os.environ.get('BOTTOM_CAMERA_ID', 2))
-        LEFT_CAMERA_ID = int(os.environ.get('LEFT_CAMERA_ID', 4))
-        RIGHT_CAMERA_ID = int(os.environ.get('RIGHT_CAMERA_ID', 6))
-        DMS_CAMERA_ID = int(os.environ.get('DMS_CAMERA_ID', 8))
+    # These are FALLBACKS only — run `python scan_cameras.py --auto` to detect actual indexes.
+    # On most Linux systems (Jetson, Intel NUC), each USB camera creates 2 device nodes,
+    # so capture devices are at even numbers (0, 2, 4, 6, 8).
+    TOP_CAMERA_ID = int(os.environ.get('TOP_CAMERA_ID', 0))
+    BOTTOM_CAMERA_ID = int(os.environ.get('BOTTOM_CAMERA_ID', 2))
+    LEFT_CAMERA_ID = int(os.environ.get('LEFT_CAMERA_ID', 4))
+    RIGHT_CAMERA_ID = int(os.environ.get('RIGHT_CAMERA_ID', 6))
+    DMS_CAMERA_ID = int(os.environ.get('DMS_CAMERA_ID', 8))
     
     @staticmethod
     def resolve_camera_ids():
