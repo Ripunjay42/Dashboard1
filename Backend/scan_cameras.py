@@ -9,10 +9,7 @@ Saves to camera_config.json — the backend reads this on every
 startup to auto-resolve the correct /dev/videoN index.
 
 USAGE:
-  python scan_cameras.py              # Interactive mode
-  python scan_cameras.py --auto       # Auto-assign cameras in order
-  python scan_cameras.py --show       # Preview each camera feed
-  python scan_cameras.py --list       # Just list detected cameras
+  python scan_cameras.py
 
   Run this:
   - Once after first setup
@@ -65,91 +62,6 @@ def get_device_properties(dev_path):
     return props
 
 
-def _get_primary_capture_devices():
-    """
-    Use 'v4l2-ctl --list-devices' to get one /dev/video* node per physical camera.
-    
-    Output format:
-        Camera Name (usb-xxxx):
-            /dev/video0
-            /dev/video1
-        
-    We take only the FIRST /dev/video* per group (the capture node).
-    The second is typically a metadata node.
-    """
-    try:
-        result = subprocess.run(
-            ['v4l2-ctl', '--list-devices'],
-            capture_output=True, text=True, timeout=10
-        )
-        if result.returncode != 0:
-            return []
-        
-        primary_devs = []
-        lines = result.stdout.strip().split('\n')
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            # Camera header line (not indented, ends with ':')
-            if line.strip() and not line.startswith('\t') and not line.startswith(' '):
-                # Next lines are device nodes (indented with tab or spaces)
-                i += 1
-                first_video_dev = None
-                while i < len(lines) and (lines[i].startswith('\t') or lines[i].startswith(' ')):
-                    dev_path = lines[i].strip()
-                    if dev_path.startswith('/dev/video') and first_video_dev is None:
-                        first_video_dev = dev_path
-                    i += 1
-                if first_video_dev:
-                    primary_devs.append(first_video_dev)
-            else:
-                i += 1
-        
-        return sorted(primary_devs)
-    except FileNotFoundError:
-        return []
-    except Exception:
-        return []
-
-
-def _opencv_probe_devices():
-    """
-    Fallback: probe /dev/video* devices with OpenCV when v4l2-ctl is not available.
-    Uses udevadm ID_PATH to deduplicate (same physical camera = same ID_PATH).
-    """
-    import cv2
-    seen_paths = set()
-    devices = []
-    
-    for dev in sorted(glob.glob('/dev/video*')):
-        match = re.search(r'(\d+)$', dev)
-        if not match:
-            continue
-        dev_num = int(match.group(1))
-        
-        # Check udevadm ID_PATH to skip duplicate nodes from same camera
-        props = get_device_properties(dev)
-        id_path = props.get('ID_PATH', '')
-        if id_path and id_path in seen_paths:
-            continue  # Already found this physical camera
-        
-        try:
-            cap = cv2.VideoCapture(dev_num)
-            if cap.isOpened():
-                ret, frame = cap.read()
-                cap.release()
-                if ret and frame is not None:
-                    devices.append(dev)
-                    if id_path:
-                        seen_paths.add(id_path)
-            else:
-                cap.release()
-        except Exception:
-            pass
-    
-    return devices
-
-
 def scan_cameras():
     """Scan all connected video capture devices"""
     cameras = []
@@ -179,24 +91,27 @@ def scan_cameras():
                 cap.release()
         return cameras
     
-    # Linux/Jetson/NUC: Use v4l2-ctl --list-devices to get ONE node per physical camera
-    # Each USB camera creates 2 /dev/video* nodes (capture + metadata).
-    # --list-devices groups them by physical camera — we take only the first node per group.
-    capture_devs = _get_primary_capture_devices()
-    
-    if capture_devs:
-        print(f"  Primary capture devices: {[os.path.basename(d) for d in capture_devs]}")
-    else:
-        # Fallback: probe all /dev/video* with OpenCV
-        print("  ⚠️  v4l2-ctl --list-devices failed, falling back to OpenCV probe...")
-        capture_devs = _opencv_probe_devices()
-        print(f"  OpenCV found devices: {[os.path.basename(d) for d in capture_devs]}")
-    
-    for dev in capture_devs:
+    # Linux/Jetson: scan /dev/video* with udevadm
+    for dev in sorted(glob.glob('/dev/video*')):
         match = re.search(r'(\d+)$', dev)
         if not match:
             continue
         dev_num = int(match.group(1))
+        
+        # Only even-numbered devices (capture nodes on Jetson)
+        if dev_num % 2 != 0:
+            continue
+        
+        # Verify it's a capture device
+        try:
+            result = subprocess.run(
+                ['v4l2-ctl', '-d', dev, '--all'],
+                capture_output=True, text=True, timeout=5
+            )
+            if 'Video Capture' not in result.stdout:
+                continue
+        except Exception:
+            continue
         
         props = get_device_properties(dev)
         
@@ -332,107 +247,26 @@ def load_existing_config():
         return None
 
 
-def auto_assign(cameras):
-    """Automatically assign cameras to roles in order of detection"""
-    role_order = [
-        ('pothole_top', 'Pothole Top Camera (road surface)'),
-        ('pothole_bottom', 'Pothole Bottom Camera (undercarriage)'),
-        ('blindspot_left', 'Blind Spot Left Camera'),
-        ('blindspot_right', 'Blind Spot Right Camera'),
-        ('dms', 'DMS Camera (driver-facing)'),
-    ]
-    
-    assignments = {}
-    for i, cam in enumerate(cameras):
-        if i >= len(role_order):
-            print(f"  ⏭️  Camera #{i+1} ({cam['device']}) — no more roles, skipping")
-            break
-        role_name, role_desc = role_order[i]
-        assignments[role_name] = cam
-        print(f"  ✅ Camera #{i+1} ({cam['device']}) → {role_name}")
-    
-    return assignments
-
-
-def show_cameras(cameras):
-    """Preview each camera feed using OpenCV — press any key for next camera"""
-    try:
-        import cv2
-    except ImportError:
-        print("  ❌ OpenCV not installed. Run: pip install opencv-python")
-        return
-    
-    print("\n  📺 Camera Preview — press any key for next, 'q' to quit\n")
-    
-    for i, cam in enumerate(cameras):
-        idx = cam['index']
-        name = f"Camera #{i+1}: {cam['device']} ({cam.get('vendor', '?')} {cam.get('model', '?')})"
-        print(f"  Showing: {name}")
-        
-        cap = cv2.VideoCapture(idx)
-        if not cap.isOpened():
-            print(f"  ❌ Could not open camera {idx}")
-            continue
-        
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                print(f"  ❌ Could not read from camera {idx}")
-                break
-            
-            # Add label to frame
-            cv2.putText(frame, f"Camera #{i+1} - /dev/video{idx}", (10, 30),
-                       cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-            cv2.putText(frame, f"{cam.get('vendor', '?')} {cam.get('model', '?')}", (10, 65),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-            cv2.putText(frame, "Press any key for next, 'q' to quit", (10, 100),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
-            
-            cv2.imshow('Camera Preview', frame)
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord('q'):
-                cap.release()
-                cv2.destroyAllWindows()
-                return
-            elif key != 255:  # any other key
-                break
-        
-        cap.release()
-    
-    cv2.destroyAllWindows()
-    print("  ✅ Preview done\n")
-
-
 def main():
-    # Parse CLI args
-    args = sys.argv[1:]
-    auto_mode = '--auto' in args
-    show_mode = '--show' in args
-    list_mode = '--list' in args
-    
     print()
     print("=" * 58)
     print("  Camera Scanner & Configuration Tool")
     print("=" * 58)
     
-    if not auto_mode:
-        # Show existing config
-        existing = load_existing_config()
-        if existing and existing.get('cameras'):
-            print("\n  📋 Existing configuration:")
-            for role, cam in existing['cameras'].items():
-                vid = cam.get('vendor_id', '?')
-                pid = cam.get('model_id', '?')
-                orig_idx = cam.get('original_index', '?')
-                name = f"{cam.get('vendor', '?')} {cam.get('model', '?')}"
-                print(f"     {role:20s} → index {orig_idx}  {vid}:{pid}  ({name})")
-            
-            if not list_mode and not show_mode:
-                print()
-                confirm = input("  Reconfigure? [y/n]: ").strip().lower()
-                if confirm != 'y':
-                    print("\n  Keeping existing configuration. Bye!\n")
-                    return
+    # Show existing config
+    existing = load_existing_config()
+    if existing and existing.get('cameras'):
+        print("\n  📋 Existing configuration:")
+        for role, cam in existing['cameras'].items():
+            vid = cam.get('vendor_id', '?')
+            pid = cam.get('model_id', '?')
+            name = f"{cam.get('vendor', '?')} {cam.get('model', '?')}"
+            print(f"     {role:20s} → {vid}:{pid}  ({name})")
+        print()
+        confirm = input("  Reconfigure? [y/n]: ").strip().lower()
+        if confirm != 'y':
+            print("\n  Keeping existing configuration. Bye!\n")
+            return
     
     # Scan cameras
     print("\n  🔍 Scanning for connected cameras...")
@@ -445,24 +279,9 @@ def main():
     
     display_cameras(cameras)
     
-    # Show mode — preview feeds
-    if show_mode:
-        show_cameras(cameras)
-        if not auto_mode and not list_mode:
-            return
-    
-    # List mode — just show cameras and exit
-    if list_mode:
-        print("\n  (List mode — not saving any configuration)\n")
-        return
-    
-    # Auto mode or interactive
+    # Assign roles
     print()
-    if auto_mode:
-        print("  🤖 Auto-assign mode — assigning cameras in detection order:\n")
-        assignments = auto_assign(cameras)
-    else:
-        assignments = assign_roles(cameras)
+    assignments = assign_roles(cameras)
     
     if not assignments:
         print("  ❌ No roles assigned. Nothing saved.\n")
@@ -478,15 +297,13 @@ def main():
     print(f"\n  📁 File: {path}")
     print(f"\n  Saved {len(assignments)} camera mapping(s):")
     for role, cam in assignments.items():
-        print(f"     {role:20s} → {cam['device']} (index {cam['index']}) ({cam.get('vendor','?')} {cam.get('model','?')})")
+        print(f"     {role:20s} → {cam['device']} ({cam.get('vendor','?')} {cam.get('model','?')})")
     
     print()
-    print("  Now when you start the backend, it will auto-detect")
+    print("  Now when you reboot, the backend will auto-detect")
     print("  the correct /dev/videoN index for each camera.")
     print()
     print("  🔄 To reconfigure: python scan_cameras.py")
-    print("  🤖 Auto-assign:    python scan_cameras.py --auto")
-    print("  📺 Preview feeds:  python scan_cameras.py --show")
     print()
 
 

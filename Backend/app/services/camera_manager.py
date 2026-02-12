@@ -154,8 +154,8 @@ def wait_for_camera_ready(camera_id, max_wait=2.0):
     Returns:
         True if camera is ready, False if timeout
     """
-    if not IS_JETSON and os.name != 'posix':
-        return True  # Windows usually doesn't need this
+    if not IS_JETSON:
+        return True  # Windows/Linux usually don't need this
     
     start_time = time.time()
     while time.time() - start_time < max_wait:

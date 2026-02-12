@@ -80,9 +80,3 @@ def top_frame():
 def bottom_frame():
     """Single JPEG frame from bottom camera (short-lived request)"""
     return pothole_controller.bottom_snapshot()
-
-
-@pothole_bp.route('/debug', methods=['GET'])
-def debug_info():
-    """Debug endpoint - shows camera state, thread status, frame counts"""
-    return pothole_controller.debug_info()

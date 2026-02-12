@@ -10,10 +10,9 @@ import warnings
 # Suppress warnings
 warnings.filterwarnings('ignore')
 
+# Jetson Orin Nano: Prevent segmentation faults
+os.environ['OPENCV_VIDEOIO_PRIORITY_GSTREAMER'] = '1'
 os.environ['OPENCV_VIDEOIO_DEBUG'] = '0'
-# Jetson Orin Nano: Prefer GStreamer to prevent segfaults
-if os.path.exists('/etc/nv_tegra_release'):
-    os.environ['OPENCV_VIDEOIO_PRIORITY_GSTREAMER'] = '1'
 
 # Global model instance for reuse
 _global_detector = None
@@ -403,20 +402,14 @@ class DMSStreamManager:
             
             # Grab frames using local cap ref (safe if stop() releases camera)
             try:
-                if self.is_jetson:
-                    # Jetson: double-grab to discard stale buffered frame
-                    cap.grab()  # Discard potentially stale frame
-                    if self._stop_event.is_set():
+                cap.grab()  # Discard potentially stale frame
+                if self._stop_event.is_set():
+                    break
+                if not cap.grab():
+                    if self._stop_event.wait(timeout=0.001):
                         break
-                    if not cap.grab():
-                        if self._stop_event.wait(timeout=0.001):
-                            break
-                        continue
-                    ret, frame = cap.retrieve()
-                else:
-                    # NUC/PC: simple read — USB cameras are slower, double-grab
-                    # consumes the only available frame causing the 2nd to fail
-                    ret, frame = cap.read()
+                    continue
+                ret, frame = cap.retrieve()
             except Exception:
                 break
             if not ret or frame is None:

@@ -28,9 +28,8 @@ import subprocess
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CAMERA_CONFIG_FILE = os.path.join(_BACKEND_DIR, 'camera_config.json')
 
-# Detect platform
+# Detect Jetson
 _IS_JETSON = os.path.exists('/etc/nv_tegra_release')
-_IS_LINUX = os.name == 'posix'  # Enable camera resolution on any Linux (Jetson, Intel NUC, etc.)
 
 # Cache: resolved once per app startup
 _resolved_cache = None
@@ -57,88 +56,30 @@ def _get_device_properties(dev_path):
     return props
 
 
-def _get_primary_capture_devices():
-    """
-    Use 'v4l2-ctl --list-devices' to get one /dev/video* node per physical camera.
-    Each USB camera creates 2 /dev/video* nodes (capture + metadata).
-    --list-devices groups them — we take only the first /dev/video* per group.
-    """
-    try:
-        result = subprocess.run(
-            ['v4l2-ctl', '--list-devices'],
-            capture_output=True, text=True, timeout=10
-        )
-        if result.returncode != 0:
-            return []
-        
-        primary_devs = []
-        lines = result.stdout.strip().split('\n')
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            if line.strip() and not line.startswith('\t') and not line.startswith(' '):
-                i += 1
-                first_video_dev = None
-                while i < len(lines) and (lines[i].startswith('\t') or lines[i].startswith(' ')):
-                    dev_path = lines[i].strip()
-                    if dev_path.startswith('/dev/video') and first_video_dev is None:
-                        first_video_dev = dev_path
-                    i += 1
-                if first_video_dev:
-                    primary_devs.append(first_video_dev)
-            else:
-                i += 1
-        
-        return sorted(primary_devs)
-    except Exception:
-        return []
-
-
 def _scan_all_cameras():
     """
     Scan all connected video capture devices and return their identities.
-    Returns list of dicts with device info (one per physical camera).
+    Returns list of dicts with device info.
     """
     cameras = []
     
-    # Get one device node per physical camera
-    capture_devs = _get_primary_capture_devices()
-    
-    if not capture_devs:
-        # Fallback: probe all /dev/video*, deduplicate by ID_PATH
-        seen_paths = set()
-        for dev in sorted(glob.glob('/dev/video*')):
-            match = re.search(r'(\d+)$', dev)
-            if not match:
-                continue
-            dev_num = int(match.group(1))
-            props = _get_device_properties(dev)
-            id_path = props.get('ID_PATH', '')
-            if id_path and id_path in seen_paths:
-                continue
-            try:
-                import cv2
-                cap = cv2.VideoCapture(dev_num)
-                if cap.isOpened():
-                    ret, frame = cap.read()
-                    cap.release()
-                    if ret and frame is not None:
-                        capture_devs.append(dev)
-                        if id_path:
-                            seen_paths.add(id_path)
-                else:
-                    cap.release()
-            except Exception:
-                pass
-    
-    for dev in capture_devs:
+    for dev in sorted(glob.glob('/dev/video*')):
+        # Extract device number
         match = re.search(r'(\d+)$', dev)
         if not match:
             continue
         dev_num = int(match.group(1))
         
+        # On Jetson, only even-numbered devices are capture nodes
+        if dev_num % 2 != 0:
+            continue
+        
         props = _get_device_properties(dev)
         
+        # Build a unique identity fingerprint
+        # ID_PATH = physical USB port path (unique per port, even on hubs)
+        # ID_VENDOR_ID + ID_MODEL_ID = camera hardware identity
+        # ID_SERIAL_SHORT = serial number (if camera has one)
         camera_info = {
             'device': dev,
             'index': dev_num,
@@ -209,7 +150,7 @@ def resolve_camera_id(role, fallback_id):
     Returns:
         int: The correct /dev/videoN index for this role
     """
-    if not _IS_LINUX:
+    if not _IS_JETSON:
         return fallback_id
     
     global _resolved_cache
@@ -315,7 +256,7 @@ def get_all_camera_mappings():
     }
     
     global _resolved_cache
-    if _resolved_cache is None and _IS_LINUX:
+    if _resolved_cache is None and _IS_JETSON:
         _resolved_cache = _resolve_all()
     
     mappings = {}

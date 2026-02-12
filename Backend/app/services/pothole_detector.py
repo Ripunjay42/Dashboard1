@@ -14,18 +14,16 @@ from queue import Queue
 # Suppress JPEG corruption warnings (common with USB cameras on Jetson)
 warnings.filterwarnings('ignore', message='Corrupt JPEG data')
 
+# Jetson Orin Nano: Prevent segmentation faults
+os.environ['OPENCV_VIDEOIO_PRIORITY_GSTREAMER'] = '1'
 os.environ['OPENCV_VIDEOIO_DEBUG'] = '0'
-
-# Platform-specific optimizations
+# Disable problematic CUDA optimizations on Jetson
 if 'jetson' in platform.processor().lower() or os.path.exists('/etc/nv_tegra_release'):
-    # Jetson Orin Nano: Prevent segmentation faults
-    os.environ['OPENCV_VIDEOIO_PRIORITY_GSTREAMER'] = '1'
     os.environ['CUDA_MODULE_LOADING'] = 'LAZY'
     torch.backends.cudnn.enabled = True
     torch.backends.cudnn.benchmark = False  # Disable for stability on Jetson
     torch.backends.cudnn.deterministic = True
 else:
-    # NUC/PC: Do NOT set GStreamer priority — it can deprioritize V4L2
     # Enable CUDA optimizations for other platforms
     torch.backends.cudnn.benchmark = True
 
@@ -57,14 +55,7 @@ class DecoderBlock(torch.nn.Module):
 class UNetResNet50(torch.nn.Module):
     def __init__(self):
         super().__init__()
-        # Use torchvision directly (no internet needed, unlike torch.hub.load)
-        try:
-            from torchvision.models import resnet50
-            resnet = resnet50(weights=None)
-        except TypeError:
-            # Older torchvision versions use 'pretrained' instead of 'weights'
-            from torchvision.models import resnet50
-            resnet = resnet50(pretrained=False)
+        resnet = torch.hub.load("pytorch/vision:v0.10.0", "resnet50", weights=None)
 
         self.encoder = torch.nn.ModuleDict({
             "conv1": resnet.conv1,
@@ -204,11 +195,7 @@ class PotholeDetector:
                     print(f"❌ Failed to load weights: {e}")
                     raise
             else:
-                raise FileNotFoundError(
-                    f"❌ Pothole model file NOT FOUND: {model_path}\n"
-                    f"   Please copy your trained model to this path, or set MODEL_PATH env variable.\n"
-                    f"   Example: export MODEL_PATH=/path/to/retrained_best_model_v5.pth"
-                )
+                print(f"⚠️ Warning: Model file not found at {model_path}")
             
             # Move to device AFTER loading weights with proper error handling
             try:
@@ -434,12 +421,15 @@ def get_camera_pipeline(camera_id=0):
         ]
     
     elif system == "Linux":
-        print("🐧 Linux detected - Using V4L2")
-        return [
-            (camera_id, cv2.CAP_V4L2),      # V4L2 first (proven to work)
-            (camera_id, cv2.CAP_ANY),        # CAP_ANY as backup
-            (camera_id, None)                # Direct index (last resort)
-        ]
+        print("🐧 Linux detected - Using V4L2 GStreamer")
+        gst = (
+            f"v4l2src device=/dev/video{camera_id} ! "
+            "video/x-raw, width=640, height=480, framerate=30/1 ! "
+            "videoconvert ! "
+            "video/x-raw, format=BGR ! "
+            "appsink drop=true max-buffers=2"
+        )
+        return [(gst, cv2.CAP_GSTREAMER), (camera_id, cv2.CAP_V4L2)]
     
     else:
         print("🪟 Windows detected - Using DirectShow")
@@ -1014,13 +1004,9 @@ class DualCameraManager:
         from app.services.camera_manager import timeout_read
         
         pipelines = get_camera_pipeline(camera_id)
-        print(f"   Trying {len(pipelines)} pipeline(s) for {position} camera (id={camera_id})")
         
         for idx, (pipeline, backend) in enumerate(pipelines):
             try:
-                backend_name = {cv2.CAP_V4L2: 'V4L2', cv2.CAP_ANY: 'ANY', cv2.CAP_DSHOW: 'DSHOW'}.get(backend, str(backend))
-                print(f"   Pipeline {idx}: id={pipeline}, backend={backend_name}")
-                
                 if idx > 0:
                     time.sleep(0.3)
                 
@@ -1030,7 +1016,6 @@ class DualCameraManager:
                     cap = cv2.VideoCapture(pipeline, backend)
                 
                 if not cap.isOpened():
-                    print(f"   Pipeline {idx}: cap.isOpened() = False")
                     if cap:
                         cap.release()
                     continue
@@ -1046,20 +1031,12 @@ class DualCameraManager:
                     except:
                         pass
                 
-                # Read actual properties
-                actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                actual_fps = cap.get(cv2.CAP_PROP_FPS)
-                actual_backend = cap.getBackendName()
-                print(f"   Pipeline {idx}: opened OK ({actual_w}x{actual_h} @ {actual_fps}fps, backend={actual_backend})")
-                
                 # Test read with timeout (prevents blocking if old cap still holds device)
                 success = False
                 for attempt in range(3):
                     ret, frame = timeout_read(cap, timeout=3.0)
                     if ret and frame is not None and frame.size > 0:
                         success = True
-                        print(f"   Pipeline {idx}: test read OK (frame {frame.shape[1]}x{frame.shape[0]})")
                         break
                     time.sleep(0.1)
                 
@@ -1068,16 +1045,14 @@ class DualCameraManager:
                         self.top_cap = cap
                     else:
                         self.bottom_cap = cap
-                    print(f"✓ {position.capitalize()} camera opened (id={camera_id}, backend={actual_backend})")
+                    print(f"✓ {position.capitalize()} camera opened")
                     return True
                 else:
-                    print(f"   Pipeline {idx}: test read FAILED (3 attempts)")
                     cap.release()
             except Exception as e:
-                print(f"   Pipeline {idx}: exception: {e}")
+                print(f"Failed: {e}")
                 continue
         
-        print(f"❌ All pipelines failed for {position} camera (id={camera_id})")
         return False
     
     def start(self):
@@ -1126,17 +1101,12 @@ class DualCameraManager:
     def _top_video_loop(self):
         """Video streaming loop for top camera"""
         frame_counter = 0
-        fail_counter = 0
         last_gc = time.time()
-        print(f"🎬 Top video loop started (is_jetson={self.is_jetson}, cap={self.top_cap is not None})")
         
         while self.is_running and not self._stop_event.is_set():
             # Local reference - safe even if stop() sets self.top_cap = None
             cap = self.top_cap
             if not cap or not cap.isOpened():
-                if fail_counter == 0:
-                    print(f"⚠️ Top video loop: cap is {'None' if cap is None else 'closed'}")
-                fail_counter += 1
                 if self._stop_event.wait(timeout=0.01):
                     break
                 continue
@@ -1151,37 +1121,22 @@ class DualCameraManager:
             
             # Grab frames using local cap ref (safe if stop() releases camera)
             try:
-                if self.is_jetson:
-                    # Jetson: double-grab to discard stale buffered frame
-                    cap.grab()
-                    if self._stop_event.is_set():
+                cap.grab()
+                if self._stop_event.is_set():
+                    break
+                if not cap.grab():
+                    if self._stop_event.wait(timeout=0.001):
                         break
-                    if not cap.grab():
-                        if self._stop_event.wait(timeout=0.001):
-                            break
-                        continue
-                    ret, frame = cap.retrieve()
-                else:
-                    # NUC/PC: simple read — USB cameras are slower, double-grab
-                    # consumes the only available frame causing the 2nd to fail
-                    ret, frame = cap.read()
-            except Exception as e:
-                print(f"⚠️ Top video grab exception: {e}")
+                    continue
+                ret, frame = cap.retrieve()
+            except Exception:
                 break
             if not ret or frame is None:
-                fail_counter += 1
-                if fail_counter <= 3 or fail_counter % 100 == 0:
-                    print(f"⚠️ Top video: read failed (attempt {fail_counter}, ret={ret}, frame={'None' if frame is None else 'empty'})")
-                if self._stop_event.wait(timeout=0.005):
+                if self._stop_event.wait(timeout=0.001):
                     break
                 continue
             
-            fail_counter = 0  # Reset on success
             frame_counter += 1
-            if frame_counter == 1:
-                print(f"✓ Top camera first frame captured ({frame.shape[1]}x{frame.shape[0]})")
-            elif frame_counter == 10:
-                print(f"✓ Top camera streaming OK (10 frames captured)")
             
             # Save for AI thread
             with self.lock:
@@ -1226,17 +1181,12 @@ class DualCameraManager:
     def _bottom_video_loop(self):
         """Video streaming loop for bottom camera"""
         frame_counter = 0
-        fail_counter = 0
         last_gc = time.time()
-        print(f"🎬 Bottom video loop started (is_jetson={self.is_jetson}, cap={self.bottom_cap is not None})")
         
         while self.is_running and not self._stop_event.is_set():
             # Local reference - safe even if stop() sets self.bottom_cap = None
             cap = self.bottom_cap
             if not cap or not cap.isOpened():
-                if fail_counter == 0:
-                    print(f"⚠️ Bottom video loop: cap is {'None' if cap is None else 'closed'}")
-                fail_counter += 1
                 if self._stop_event.wait(timeout=0.01):
                     break
                 continue
@@ -1251,37 +1201,22 @@ class DualCameraManager:
             
             # Grab frames using local cap ref (safe if stop() releases camera)
             try:
-                if self.is_jetson:
-                    # Jetson: double-grab to discard stale buffered frame
-                    cap.grab()
-                    if self._stop_event.is_set():
+                cap.grab()
+                if self._stop_event.is_set():
+                    break
+                if not cap.grab():
+                    if self._stop_event.wait(timeout=0.001):
                         break
-                    if not cap.grab():
-                        if self._stop_event.wait(timeout=0.001):
-                            break
-                        continue
-                    ret, frame = cap.retrieve()
-                else:
-                    # NUC/PC: simple read — USB cameras are slower, double-grab
-                    # consumes the only available frame causing the 2nd to fail
-                    ret, frame = cap.read()
-            except Exception as e:
-                print(f"⚠️ Bottom video grab exception: {e}")
+                    continue
+                ret, frame = cap.retrieve()
+            except Exception:
                 break
             if not ret or frame is None:
-                fail_counter += 1
-                if fail_counter <= 3 or fail_counter % 100 == 0:
-                    print(f"⚠️ Bottom video: read failed (attempt {fail_counter}, ret={ret}, frame={'None' if frame is None else 'empty'})")
-                if self._stop_event.wait(timeout=0.005):
+                if self._stop_event.wait(timeout=0.001):
                     break
                 continue
             
-            fail_counter = 0  # Reset on success
             frame_counter += 1
-            if frame_counter == 1:
-                print(f"✓ Bottom camera first frame captured ({frame.shape[1]}x{frame.shape[0]})")
-            elif frame_counter == 10:
-                print(f"✓ Bottom camera streaming OK (10 frames captured)")
             
             # Save for AI thread
             with self.lock:
