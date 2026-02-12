@@ -1129,22 +1129,31 @@ class DualCameraManager:
             
             # Grab frames using local cap ref (safe if stop() releases camera)
             try:
-                cap.grab()
-                if self._stop_event.is_set():
-                    break
-                if not cap.grab():
-                    if self._stop_event.wait(timeout=0.001):
+                if self.is_jetson:
+                    # Jetson: double-grab to discard stale buffered frame
+                    cap.grab()
+                    if self._stop_event.is_set():
                         break
-                    continue
-                ret, frame = cap.retrieve()
-            except Exception:
+                    if not cap.grab():
+                        if self._stop_event.wait(timeout=0.001):
+                            break
+                        continue
+                    ret, frame = cap.retrieve()
+                else:
+                    # NUC/PC: simple read — USB cameras are slower, double-grab
+                    # consumes the only available frame causing the 2nd to fail
+                    ret, frame = cap.read()
+            except Exception as e:
+                print(f"⚠️ Top video grab exception: {e}")
                 break
             if not ret or frame is None:
-                if self._stop_event.wait(timeout=0.001):
+                if self._stop_event.wait(timeout=0.005):
                     break
                 continue
             
             frame_counter += 1
+            if frame_counter == 1:
+                print(f"✓ Top camera first frame captured ({frame.shape[1]}x{frame.shape[0]})")
             
             # Save for AI thread
             with self.lock:
@@ -1209,22 +1218,31 @@ class DualCameraManager:
             
             # Grab frames using local cap ref (safe if stop() releases camera)
             try:
-                cap.grab()
-                if self._stop_event.is_set():
-                    break
-                if not cap.grab():
-                    if self._stop_event.wait(timeout=0.001):
+                if self.is_jetson:
+                    # Jetson: double-grab to discard stale buffered frame
+                    cap.grab()
+                    if self._stop_event.is_set():
                         break
-                    continue
-                ret, frame = cap.retrieve()
-            except Exception:
+                    if not cap.grab():
+                        if self._stop_event.wait(timeout=0.001):
+                            break
+                        continue
+                    ret, frame = cap.retrieve()
+                else:
+                    # NUC/PC: simple read — USB cameras are slower, double-grab
+                    # consumes the only available frame causing the 2nd to fail
+                    ret, frame = cap.read()
+            except Exception as e:
+                print(f"⚠️ Bottom video grab exception: {e}")
                 break
             if not ret or frame is None:
-                if self._stop_event.wait(timeout=0.001):
+                if self._stop_event.wait(timeout=0.005):
                     break
                 continue
             
             frame_counter += 1
+            if frame_counter == 1:
+                print(f"✓ Bottom camera first frame captured ({frame.shape[1]}x{frame.shape[0]})")
             
             # Save for AI thread
             with self.lock:
