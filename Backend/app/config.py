@@ -55,9 +55,7 @@ class Config:
             'DMS_CAMERA_ID': Config.DMS_CAMERA_ID,
         }
         
-        # Camera resolution works on all Linux systems (Jetson + Intel NUC etc.)
-        # On Windows, just return default fallback IDs
-        if platform.system() != 'Linux':
+        if not Config.IS_JETSON:
             return defaults
         
         try:
