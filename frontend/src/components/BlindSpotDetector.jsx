@@ -11,8 +11,8 @@ const BlindSpotDetector = ({ onBack }) => {
   const statusIntervalRef = useRef(null);
   const leftImgRef = useRef(null);
   const rightImgRef = useRef(null);
-  const leftPollerRef = useRef(null);  // Snapshot polling interval
-  const rightPollerRef = useRef(null); // Snapshot polling interval
+  const leftPollerRef = useRef(null);  // AbortController for left polling loop
+  const rightPollerRef = useRef(null); // AbortController for right polling loop
   const leftBlobUrlRef = useRef(null); // Track blob URL for cleanup
   const rightBlobUrlRef = useRef(null);
   const API_URL = 'http://localhost:5000/api/blindspot';
@@ -20,40 +20,50 @@ const BlindSpotDetector = ({ onBack }) => {
   const isMountedRef = useRef(true);
   const isSwitchingRef = useRef(false);
 
-  // ─── SNAPSHOT POLLING ───
-  // Instead of MJPEG persistent streams (<img src="stream_url">), we poll
-  // individual JPEG frames via short-lived HTTP requests. Each request
-  // completes instantly and frees the Flask thread. No persistent connections
-  // = no stuck cameras on switch. Switching = just stop the interval.
+  // ─── SNAPSHOT POLLING (sequential, not interval) ───
+  // Instead of MJPEG persistent streams, we poll individual JPEG frames.
+  // CRITICAL: We use a sequential loop (fetch → display → fetch next) instead
+  // of setInterval. This prevents request pileup on Jetson — if a frame takes
+  // 80ms to serve, we just get ~12fps instead of queuing 20 requests/sec.
   const startPolling = useCallback((side) => {
     const imgRef = side === 'left' ? leftImgRef : rightImgRef;
     const blobUrlRef = side === 'left' ? leftBlobUrlRef : rightBlobUrlRef;
     const endpoint = `${API_URL}/${side}_frame`;
+    const abortController = new AbortController();
 
-    const pollFrame = async () => {
-      try {
-        const res = await fetch(endpoint);
-        if (!res.ok) return; // 204 = no frame yet, skip
-        const blob = await res.blob();
-        if (!isMountedRef.current) return;
-        // Revoke previous blob URL to prevent memory leak
-        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-        const url = URL.createObjectURL(blob);
-        blobUrlRef.current = url;
-        if (imgRef.current) imgRef.current.src = url;
-      } catch {
-        // Network error — ignore, next poll will retry
+    const pollLoop = async () => {
+      while (!abortController.signal.aborted && isMountedRef.current) {
+        try {
+          const res = await fetch(endpoint, { signal: abortController.signal });
+          if (abortController.signal.aborted) break;
+          if (!res.ok) {
+            // 204 = no frame yet, wait a bit and retry
+            await new Promise(r => setTimeout(r, 50));
+            continue;
+          }
+          const blob = await res.blob();
+          if (abortController.signal.aborted || !isMountedRef.current) break;
+          // Revoke previous blob URL to prevent memory leak
+          if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+          const url = URL.createObjectURL(blob);
+          blobUrlRef.current = url;
+          if (imgRef.current) imgRef.current.src = url;
+        } catch (err) {
+          if (abortController.signal.aborted) break;
+          // Network error — wait briefly then retry
+          await new Promise(r => setTimeout(r, 100));
+        }
       }
     };
 
-    // Poll at ~20fps (50ms interval) — good balance of smoothness vs Jetson load
-    pollFrame(); // First frame immediately
-    return setInterval(pollFrame, 50);
+    pollLoop(); // Fire and forget — runs until aborted
+    return abortController;
   }, [API_URL]);
 
   const stopPolling = useCallback(() => {
-    if (leftPollerRef.current) { clearInterval(leftPollerRef.current); leftPollerRef.current = null; }
-    if (rightPollerRef.current) { clearInterval(rightPollerRef.current); rightPollerRef.current = null; }
+    // Abort in-flight fetches instantly — no lingering connections
+    if (leftPollerRef.current) { leftPollerRef.current.abort(); leftPollerRef.current = null; }
+    if (rightPollerRef.current) { rightPollerRef.current.abort(); rightPollerRef.current = null; }
     // Clean up blob URLs
     if (leftBlobUrlRef.current) { URL.revokeObjectURL(leftBlobUrlRef.current); leftBlobUrlRef.current = null; }
     if (rightBlobUrlRef.current) { URL.revokeObjectURL(rightBlobUrlRef.current); rightBlobUrlRef.current = null; }

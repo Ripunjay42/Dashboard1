@@ -12,37 +12,45 @@ const DMSDetector = ({ onBack }) => {
   const [yawnValue, setYawnValue] = useState(0);
   const statusIntervalRef = useRef(null);
   const imgRef = useRef(null);
-  const pollerRef = useRef(null);   // Snapshot polling interval
+  const pollerRef = useRef(null);   // AbortController for polling loop
   const blobUrlRef = useRef(null);  // Track blob URL for cleanup
   const API_URL = 'http://localhost:5000/api/dms';
   const hasStartedRef = useRef(false);
   const isMountedRef = useRef(true);
 
-  // ─── SNAPSHOT POLLING ───
+  // ─── SNAPSHOT POLLING (sequential, not interval) ───
   const startPolling = useCallback(() => {
     const endpoint = `${API_URL}/frame`;
+    const abortController = new AbortController();
 
-    const pollFrame = async () => {
-      try {
-        const res = await fetch(endpoint);
-        if (!res.ok) return;
-        const blob = await res.blob();
-        if (!isMountedRef.current) return;
-        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-        const url = URL.createObjectURL(blob);
-        blobUrlRef.current = url;
-        if (imgRef.current) imgRef.current.src = url;
-      } catch {
-        // Network error — next poll will retry
+    const pollLoop = async () => {
+      while (!abortController.signal.aborted && isMountedRef.current) {
+        try {
+          const res = await fetch(endpoint, { signal: abortController.signal });
+          if (abortController.signal.aborted) break;
+          if (!res.ok) {
+            await new Promise(r => setTimeout(r, 50));
+            continue;
+          }
+          const blob = await res.blob();
+          if (abortController.signal.aborted || !isMountedRef.current) break;
+          if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+          const url = URL.createObjectURL(blob);
+          blobUrlRef.current = url;
+          if (imgRef.current) imgRef.current.src = url;
+        } catch (err) {
+          if (abortController.signal.aborted) break;
+          await new Promise(r => setTimeout(r, 100));
+        }
       }
     };
 
-    pollFrame();
-    return setInterval(pollFrame, 50); // ~20fps
+    pollLoop();
+    return abortController;
   }, [API_URL]);
 
   const stopPolling = useCallback(() => {
-    if (pollerRef.current) { clearInterval(pollerRef.current); pollerRef.current = null; }
+    if (pollerRef.current) { pollerRef.current.abort(); pollerRef.current = null; }
     if (blobUrlRef.current) { URL.revokeObjectURL(blobUrlRef.current); blobUrlRef.current = null; }
   }, []);
 

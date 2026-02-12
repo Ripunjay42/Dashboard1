@@ -11,8 +11,8 @@ const PotholeDetector = ({ onBack }) => {
   const statusIntervalRef = useRef(null);
   const topImgRef = useRef(null);
   const bottomImgRef = useRef(null);
-  const topPollerRef = useRef(null);    // Snapshot polling interval
-  const bottomPollerRef = useRef(null); // Snapshot polling interval
+  const topPollerRef = useRef(null);    // AbortController for top polling loop
+  const bottomPollerRef = useRef(null); // AbortController for bottom polling loop
   const topBlobUrlRef = useRef(null);
   const bottomBlobUrlRef = useRef(null);
   const API_URL = 'http://localhost:5000/api/pothole';
@@ -20,36 +20,43 @@ const PotholeDetector = ({ onBack }) => {
   const isMountedRef = useRef(true);
   const isSwitchingRef = useRef(false);
 
-  // ─── SNAPSHOT POLLING ───
-  // Instead of MJPEG persistent streams, we poll individual JPEG frames.
-  // Each request completes instantly. No persistent connections = no stuck cameras.
+  // ─── SNAPSHOT POLLING (sequential, not interval) ───
+  // Sequential loop: fetch → display → fetch next. Prevents request pileup on Jetson.
   const startPolling = useCallback((side) => {
     const imgRef = side === 'top' ? topImgRef : bottomImgRef;
     const blobUrlRef = side === 'top' ? topBlobUrlRef : bottomBlobUrlRef;
     const endpoint = `${API_URL}/${side}_frame`;
+    const abortController = new AbortController();
 
-    const pollFrame = async () => {
-      try {
-        const res = await fetch(endpoint);
-        if (!res.ok) return;
-        const blob = await res.blob();
-        if (!isMountedRef.current) return;
-        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-        const url = URL.createObjectURL(blob);
-        blobUrlRef.current = url;
-        if (imgRef.current) imgRef.current.src = url;
-      } catch {
-        // Network error — next poll will retry
+    const pollLoop = async () => {
+      while (!abortController.signal.aborted && isMountedRef.current) {
+        try {
+          const res = await fetch(endpoint, { signal: abortController.signal });
+          if (abortController.signal.aborted) break;
+          if (!res.ok) {
+            await new Promise(r => setTimeout(r, 50));
+            continue;
+          }
+          const blob = await res.blob();
+          if (abortController.signal.aborted || !isMountedRef.current) break;
+          if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+          const url = URL.createObjectURL(blob);
+          blobUrlRef.current = url;
+          if (imgRef.current) imgRef.current.src = url;
+        } catch (err) {
+          if (abortController.signal.aborted) break;
+          await new Promise(r => setTimeout(r, 100));
+        }
       }
     };
 
-    pollFrame();
-    return setInterval(pollFrame, 50); // ~20fps
+    pollLoop();
+    return abortController;
   }, [API_URL]);
 
   const stopPolling = useCallback(() => {
-    if (topPollerRef.current) { clearInterval(topPollerRef.current); topPollerRef.current = null; }
-    if (bottomPollerRef.current) { clearInterval(bottomPollerRef.current); bottomPollerRef.current = null; }
+    if (topPollerRef.current) { topPollerRef.current.abort(); topPollerRef.current = null; }
+    if (bottomPollerRef.current) { bottomPollerRef.current.abort(); bottomPollerRef.current = null; }
     if (topBlobUrlRef.current) { URL.revokeObjectURL(topBlobUrlRef.current); topBlobUrlRef.current = null; }
     if (bottomBlobUrlRef.current) { URL.revokeObjectURL(bottomBlobUrlRef.current); bottomBlobUrlRef.current = null; }
   }, []);
