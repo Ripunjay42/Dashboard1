@@ -1,11 +1,11 @@
 """
-Persistent Camera Resolver for Jetson
-======================================
+Persistent Camera Resolver for Linux (Jetson + Intel NUC + others)
+===================================================================
 Auto-detects cameras by their DEVICE IDENTITY (vendor ID + product ID + USB port)
 and resolves the correct /dev/videoN index on every boot.
 
 PROBLEM:
-  On Jetson, /dev/video indexes change on every reboot.
+  On Linux, /dev/video indexes can change on every reboot.
   USB hubs make it worse — cameras can appear in any order.
 
 SOLUTION:
@@ -16,20 +16,27 @@ SOLUTION:
 
   No udev rules needed. No sudo. Works with USB hubs.
   If you swap a camera, just re-run `python scan_cameras.py`.
+
+PLATFORM NOTES:
+  - Jetson: Only even-numbered /dev/video* devices are capture nodes
+  - Intel NUC / generic Linux: All capture devices detected via v4l2-ctl
+  - Windows: Falls back to config defaults (no resolution needed)
 """
 
 import os
 import re
 import json
 import glob
+import platform
 import subprocess
 
 # Path to saved camera config (relative to Backend/ folder)
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CAMERA_CONFIG_FILE = os.path.join(_BACKEND_DIR, 'camera_config.json')
 
-# Detect Jetson
+# Detect platform
 _IS_JETSON = os.path.exists('/etc/nv_tegra_release')
+_IS_LINUX = platform.system() == 'Linux'
 
 # Cache: resolved once per app startup
 _resolved_cache = None
@@ -70,7 +77,7 @@ def _scan_all_cameras():
             continue
         dev_num = int(match.group(1))
         
-        # On Jetson, only even-numbered devices are capture nodes
+        # Only even-numbered devices are capture nodes (applies to both Jetson and NUC)
         if dev_num % 2 != 0:
             continue
         
@@ -150,7 +157,9 @@ def resolve_camera_id(role, fallback_id):
     Returns:
         int: The correct /dev/videoN index for this role
     """
-    if not _IS_JETSON:
+    # Camera resolver works on all Linux systems (Jetson + Intel NUC etc.)
+    # On Windows, just return the fallback index
+    if not _IS_LINUX:
         return fallback_id
     
     global _resolved_cache
@@ -256,7 +265,7 @@ def get_all_camera_mappings():
     }
     
     global _resolved_cache
-    if _resolved_cache is None and _IS_JETSON:
+    if _resolved_cache is None and _IS_LINUX:
         _resolved_cache = _resolve_all()
     
     mappings = {}

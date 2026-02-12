@@ -479,9 +479,14 @@ class DualCameraManager:
                     except Exception as e:
                         pass
         else:
-            # Windows/Linux - test requested cameras
-            print("   💻 Testing requested camera IDs")
-            backends = [cv2.CAP_DSHOW, cv2.CAP_ANY]
+            # Non-Jetson Linux / Windows - test requested cameras
+            is_linux = platform.system() == "Linux"
+            if is_linux:
+                print("   🐧 Linux (NUC) - Testing requested camera IDs with V4L2")
+                backends = [cv2.CAP_V4L2, cv2.CAP_ANY]
+            else:
+                print("   💻 Windows - Testing requested camera IDs")
+                backends = [cv2.CAP_DSHOW, cv2.CAP_ANY]
             
             for camera_id in requested_cameras:
                 for backend in backends:

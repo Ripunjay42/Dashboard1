@@ -421,7 +421,9 @@ def get_camera_pipeline(camera_id=0):
         ]
     
     elif system == "Linux":
-        print("🐧 Linux detected - Using V4L2 GStreamer")
+        print("🐧 Linux (Intel NUC) detected - Using V4L2 pipeline")
+        # V4L2 FIRST (most reliable on Intel NUC and generic Linux)
+        # GStreamer as fallback (only if OpenCV was built with GStreamer support)
         gst = (
             f"v4l2src device=/dev/video{camera_id} ! "
             "video/x-raw, width=640, height=480, framerate=30/1 ! "
@@ -429,7 +431,11 @@ def get_camera_pipeline(camera_id=0):
             "video/x-raw, format=BGR ! "
             "appsink drop=true max-buffers=2"
         )
-        return [(gst, cv2.CAP_GSTREAMER), (camera_id, cv2.CAP_V4L2)]
+        return [
+            (camera_id, cv2.CAP_V4L2),       # V4L2 FIRST (proven on NUC)
+            (gst, cv2.CAP_GSTREAMER),         # GStreamer as backup
+            (camera_id, cv2.CAP_ANY),         # CAP_ANY as last resort
+        ]
     
     else:
         print("🪟 Windows detected - Using DirectShow")

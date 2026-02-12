@@ -91,14 +91,14 @@ def scan_cameras():
                 cap.release()
         return cameras
     
-    # Linux/Jetson: scan /dev/video* with udevadm
+    # Linux/Jetson/NUC: scan /dev/video* with udevadm
     for dev in sorted(glob.glob('/dev/video*')):
         match = re.search(r'(\d+)$', dev)
         if not match:
             continue
         dev_num = int(match.group(1))
         
-        # Only even-numbered devices (capture nodes on Jetson)
+        # Only even-numbered devices are capture nodes (applies to both Jetson and NUC)
         if dev_num % 2 != 0:
             continue
         
