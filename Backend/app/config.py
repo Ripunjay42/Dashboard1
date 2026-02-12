@@ -34,20 +34,11 @@ class Config:
     #   If you swap/replace a camera, just re-run `python scan_cameras.py`.
     
     # Default fallback camera IDs (used when camera_config.json is not set up)
-    # On Jetson: USB cameras use even indices 0, 2, 4, 6, 8
-    # On Intel NUC / generic Linux: cameras use sequential indices 0, 1, 2, 3, 4
-    if IS_JETSON:
-        TOP_CAMERA_ID = int(os.environ.get('TOP_CAMERA_ID', 0))      # Pothole top view
-        BOTTOM_CAMERA_ID = int(os.environ.get('BOTTOM_CAMERA_ID', 2))  # Pothole bottom view
-        LEFT_CAMERA_ID = int(os.environ.get('LEFT_CAMERA_ID', 4))     # Blind spot left
-        RIGHT_CAMERA_ID = int(os.environ.get('RIGHT_CAMERA_ID', 6))   # Blind spot right
-        DMS_CAMERA_ID = int(os.environ.get('DMS_CAMERA_ID', 8))       # DMS driver-facing
-    else:
-        TOP_CAMERA_ID = int(os.environ.get('TOP_CAMERA_ID', 0))      # Pothole top view
-        BOTTOM_CAMERA_ID = int(os.environ.get('BOTTOM_CAMERA_ID', 1))  # Pothole bottom view
-        LEFT_CAMERA_ID = int(os.environ.get('LEFT_CAMERA_ID', 2))     # Blind spot left
-        RIGHT_CAMERA_ID = int(os.environ.get('RIGHT_CAMERA_ID', 3))   # Blind spot right
-        DMS_CAMERA_ID = int(os.environ.get('DMS_CAMERA_ID', 4))       # DMS driver-facing
+    TOP_CAMERA_ID = int(os.environ.get('TOP_CAMERA_ID', 0))      # Pothole top view
+    BOTTOM_CAMERA_ID = int(os.environ.get('BOTTOM_CAMERA_ID', 2))  # Pothole bottom view
+    LEFT_CAMERA_ID = int(os.environ.get('LEFT_CAMERA_ID', 4))     # Blind spot left
+    RIGHT_CAMERA_ID = int(os.environ.get('RIGHT_CAMERA_ID', 6))   # Blind spot right
+    DMS_CAMERA_ID = int(os.environ.get('DMS_CAMERA_ID', 8))       # DMS driver-facing
     
     @staticmethod
     def resolve_camera_ids():
@@ -64,8 +55,7 @@ class Config:
             'DMS_CAMERA_ID': Config.DMS_CAMERA_ID,
         }
         
-        import platform as _platform
-        if _platform.system() != 'Linux':
+        if not Config.IS_JETSON:
             return defaults
         
         try:
