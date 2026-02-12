@@ -413,6 +413,53 @@ class DualCameraManager:
             (camera_id, None)             # Direct index (last resort)
         ]
     
+    def _get_camera_pipeline(self, camera_id):
+        """Get camera pipeline for any platform (Jetson, NUC, Windows)"""
+        if self.is_jetson:
+            return self._get_jetson_camera_pipeline(camera_id)
+        elif platform.system() == "Linux":
+            # NUC / generic Linux: V4L2 first, then CAP_ANY
+            return [
+                (camera_id, cv2.CAP_V4L2),
+                (camera_id, cv2.CAP_ANY),
+                (camera_id, None)
+            ]
+        else:
+            # Windows
+            return [
+                (camera_id, cv2.CAP_DSHOW),
+                (camera_id, cv2.CAP_ANY),
+            ]
+    
+    def _try_open_camera(self, camera_id, label, timeout_read):
+        """Try to open a camera with retry pipeline (works on Jetson + NUC + Windows)"""
+        pipelines = self._get_camera_pipeline(camera_id)
+        for idx, (pipeline, backend_type) in enumerate(pipelines):
+            try:
+                if idx > 0:
+                    time.sleep(0.3)
+                if backend_type is None:
+                    cap = cv2.VideoCapture(pipeline)
+                else:
+                    cap = cv2.VideoCapture(pipeline, backend_type)
+                if cap.isOpened():
+                    # Test read to verify camera actually works
+                    success = False
+                    for attempt in range(3):
+                        ret, frame = timeout_read(cap, timeout=3.0)
+                        if ret and frame is not None and frame.size > 0:
+                            success = True
+                            break
+                        time.sleep(0.1)
+                    if success:
+                        print(f"   ✓ {label.capitalize()} camera opened (backend: {backend_type})")
+                        return cap
+                cap.release()
+            except Exception as e:
+                print(f"   ✗ {label} camera attempt failed: {e}")
+        print(f"   ❌ Could not open {label} camera {camera_id} with any backend")
+        return None
+    
     def _detect_available_cameras(self):
         """Detect available cameras - Use requested camera IDs"""
         available_cameras = []
@@ -534,91 +581,21 @@ class DualCameraManager:
         # Single camera mode - only open one camera (less Jetson load)
         if self.camera_mode == 'left':
             print(f"   Opening LEFT camera only (ID: {self.left_cam_id})...")
-            if self.is_jetson:
-                pipelines = self._get_jetson_camera_pipeline(self.left_cam_id)
-                for pipeline, backend_type in pipelines:
-                    try:
-                        if backend_type is None:
-                            self.left_cap = cv2.VideoCapture(pipeline)
-                        else:
-                            self.left_cap = cv2.VideoCapture(pipeline, backend_type)
-                        if self.left_cap.isOpened():
-                            ret, frame = timeout_read(self.left_cap, timeout=3.0)
-                            if ret and frame is not None:
-                                print(f"   ✓ Left camera opened successfully")
-                                break
-                        self.left_cap.release()
-                    except:
-                        pass
-            else:
-                self.left_cap = cv2.VideoCapture(self.left_cam_id, backend)
-            
+            self.left_cap = self._try_open_camera(self.left_cam_id, 'left', timeout_read)
             self.right_cap = None  # No right camera in left-only mode
             self.dual_camera_mode = False
             
         elif self.camera_mode == 'right':
             print(f"   Opening RIGHT camera only (ID: {self.right_cam_id})...")
-            if self.is_jetson:
-                pipelines = self._get_jetson_camera_pipeline(self.right_cam_id)
-                for pipeline, backend_type in pipelines:
-                    try:
-                        if backend_type is None:
-                            self.right_cap = cv2.VideoCapture(pipeline)
-                        else:
-                            self.right_cap = cv2.VideoCapture(pipeline, backend_type)
-                        if self.right_cap.isOpened():
-                            ret, frame = timeout_read(self.right_cap, timeout=3.0)
-                            if ret and frame is not None:
-                                print(f"   ✓ Right camera opened successfully")
-                                break
-                        self.right_cap.release()
-                    except:
-                        pass
-            else:
-                self.right_cap = cv2.VideoCapture(self.right_cam_id, backend)
-            
+            self.right_cap = self._try_open_camera(self.right_cam_id, 'right', timeout_read)
             self.left_cap = None  # No left camera in right-only mode
             self.dual_camera_mode = False
             
         else:  # 'both' mode
             print(f"   Opening BOTH cameras (Left: {self.left_cam_id}, Right: {self.right_cam_id})...")
-            if self.is_jetson:
-                # Open left camera
-                pipelines = self._get_jetson_camera_pipeline(self.left_cam_id)
-                for pipeline, backend_type in pipelines:
-                    try:
-                        if backend_type is None:
-                            self.left_cap = cv2.VideoCapture(pipeline)
-                        else:
-                            self.left_cap = cv2.VideoCapture(pipeline, backend_type)
-                        if self.left_cap.isOpened():
-                            ret, frame = timeout_read(self.left_cap, timeout=3.0)
-                            if ret and frame is not None:
-                                print(f"   ✓ Left camera opened")
-                                break
-                        self.left_cap.release()
-                    except:
-                        pass
+            self.left_cap = self._try_open_camera(self.left_cam_id, 'left', timeout_read)
                 
-                # Open right camera
-                pipelines = self._get_jetson_camera_pipeline(self.right_cam_id)
-                for pipeline, backend_type in pipelines:
-                    try:
-                        if backend_type is None:
-                            self.right_cap = cv2.VideoCapture(pipeline)
-                        else:
-                            self.right_cap = cv2.VideoCapture(pipeline, backend_type)
-                        if self.right_cap.isOpened():
-                            ret, frame = timeout_read(self.right_cap, timeout=3.0)
-                            if ret and frame is not None:
-                                print(f"   ✓ Right camera opened")
-                                break
-                        self.right_cap.release()
-                    except:
-                        pass
-            else:
-                self.left_cap = cv2.VideoCapture(self.left_cam_id, backend)
-                self.right_cap = cv2.VideoCapture(self.right_cam_id, backend)
+            self.right_cap = self._try_open_camera(self.right_cam_id, 'right', timeout_read)
             
             self.dual_camera_mode = True
         
