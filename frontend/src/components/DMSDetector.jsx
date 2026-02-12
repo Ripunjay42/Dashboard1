@@ -11,6 +11,7 @@ const DMSDetector = ({ onBack }) => {
   const [earValue, setEarValue] = useState(0);
   const [yawnValue, setYawnValue] = useState(0);
   const [feedKey, setFeedKey] = useState(Date.now()); // Cache buster for video feed
+  const [feedsVisible, setFeedsVisible] = useState(true); // Controls DOM mount/unmount of img element
   const statusIntervalRef = useRef(null);
   const imgRef = useRef(null);
   const API_URL = 'http://localhost:5000/api/dms';
@@ -30,10 +31,8 @@ const DMSDetector = ({ onBack }) => {
     return () => {
       isMountedRef.current = false;
       
-      // Clear stream FIRST to release browser connection
-      if (imgRef.current) {
-        imgRef.current.src = '';
-      }
+      // Destroy img element from DOM to kill MJPEG TCP connection
+      setFeedsVisible(false);
       
       if (statusIntervalRef.current) {
         clearInterval(statusIntervalRef.current);
@@ -78,18 +77,26 @@ const DMSDetector = ({ onBack }) => {
     setError(null);
     try {
       setLoadingMessage('Starting DMS detection...');
+      
+      // 15s timeout: self-healing cleanup (~1s) + camera open (up to 10s)
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      
       const response = await fetch(`${API_URL}/start`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal
       });
+      clearTimeout(timeout);
       
       const data = await response.json();
       
       if (!isMountedRef.current) return; // Component unmounted during fetch
       
       if (response.ok && data.status === 'success') {
-        // Generate new cache key to force fresh feed connection
+        // Generate new cache key AND remount img element
         setFeedKey(Date.now());
+        setFeedsVisible(true);
         setIsActive(true);
         setLoading(false);
       } else {
@@ -104,14 +111,12 @@ const DMSDetector = ({ onBack }) => {
   };
 
   const stopDetection = async () => {
-    // Clear image source FIRST to release browser HTTP connection
-    // This prevents browser hang on Jetson when switching tabs
-    if (imgRef.current) {
-      imgRef.current.src = '';
-    }
+    // DESTROY img element from DOM to kill MJPEG TCP connection
+    // (img.src='' does NOT reliably close browser TCP connections)
+    setFeedsVisible(false);
     
-    // Small delay to ensure browser releases connection
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // Wait for React to flush DOM removal + browser TCP close
+    await new Promise(resolve => setTimeout(resolve, 50));
     
     try {
       const controller = new AbortController();
@@ -163,14 +168,17 @@ const DMSDetector = ({ onBack }) => {
 
         {!loading && !error && (
           <>
-            <img
-              ref={imgRef}
-              src={`${API_URL}/video_feed?t=${feedKey}`}
-              alt="DMS Detection Feed"
-              className="max-w-full max-h-full object-contain"
-              style={{ display: 'block' }}
-              onError={(e) => console.error('DMS feed error:', e)}
-            />
+            {feedsVisible && (
+              <img
+                key={`dms-${feedKey}`}
+                ref={imgRef}
+                src={`${API_URL}/video_feed?t=${feedKey}`}
+                alt="DMS Detection Feed"
+                className="max-w-full max-h-full object-contain"
+                style={{ display: 'block' }}
+                onError={(e) => console.error('DMS feed error:', e)}
+              />
+            )}
             
             {/* Drowsiness Alert Overlay */}
             {/* {isDrowsy && (

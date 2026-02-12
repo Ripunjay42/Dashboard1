@@ -9,6 +9,7 @@ const PotholeDetector = ({ onBack }) => {
   const [bottomPotholeDetected, setBottomPotholeDetected] = useState(false);
   const [feedKey, setFeedKey] = useState(Date.now()); // Cache buster for video feeds
   const [viewMode, setViewMode] = useState('top'); // 'top', 'bottom', or 'both' - default to top for less Jetson load
+  const [feedsVisible, setFeedsVisible] = useState(true); // Controls DOM mount/unmount of img elements
   const statusIntervalRef = useRef(null);
   const topImgRef = useRef(null);
   const bottomImgRef = useRef(null);
@@ -30,13 +31,8 @@ const PotholeDetector = ({ onBack }) => {
     return () => {
       isMountedRef.current = false;
       
-      // Clear streams FIRST to release browser connections
-      if (topImgRef.current) {
-        topImgRef.current.src = '';
-      }
-      if (bottomImgRef.current) {
-        bottomImgRef.current.src = '';
-      }
+      // Destroy img elements from DOM to kill MJPEG TCP connections
+      setFeedsVisible(false);
       
       if (statusIntervalRef.current) {
         clearInterval(statusIntervalRef.current);
@@ -98,8 +94,9 @@ const PotholeDetector = ({ onBack }) => {
       if (!isMountedRef.current) return; // Component unmounted during fetch
       
       if (data.status === 'success') {
-        // Generate new cache key to force fresh feed connection
+        // Generate new cache key AND remount img elements
         setFeedKey(Date.now());
+        setFeedsVisible(true);
         setViewMode(cameraMode);
         setIsActive(true);
         setLoading(false);
@@ -118,13 +115,8 @@ const PotholeDetector = ({ onBack }) => {
   };
 
   const stopDetection = async () => {
-    // Clear image sources FIRST to release browser HTTP connections
-    if (topImgRef.current) {
-      topImgRef.current.src = '';
-    }
-    if (bottomImgRef.current) {
-      bottomImgRef.current.src = '';
-    }
+    // DESTROY img elements from DOM to kill MJPEG TCP connections
+    setFeedsVisible(false);
     
     try {
       const controller = new AbortController();
@@ -142,26 +134,27 @@ const PotholeDetector = ({ onBack }) => {
     setBottomPotholeDetected(false);
   };
 
-  // Handle view mode change — REFRESH-LIKE behavior
-  // Just clear feeds and call start. Backend /start now self-heals:
-  // it force-stops any existing session before starting fresh.
-  // No separate /stop call needed. This is why "refresh always works".
+  // Handle view mode change — TRUE REFRESH behavior
+  // The critical insight: img.src='' does NOT close browser TCP connections.
+  // Only DESTROYING the DOM element (what refresh does) guarantees connection close.
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode || !isActive) return;
     if (isSwitchingRef.current) return;
     isSwitchingRef.current = true;
     
     try {
-      // Kill browser MJPEG connections (like refresh kills TCP connections)
-      if (topImgRef.current) topImgRef.current.src = '';
-      if (bottomImgRef.current) bottomImgRef.current.src = '';
-      
-      // Reset state (like component remounting on refresh)
+      // STEP 1: DESTROY img elements from DOM — kills MJPEG TCP connections
+      setFeedsVisible(false);
       setTopPotholeDetected(false);
       setBottomPotholeDetected(false);
       
-      // Just call start — backend handles cleanup internally (self-healing)
+      // STEP 2: Wait for React to flush DOM removal + browser TCP close
+      await new Promise(resolve => setTimeout(resolve, 50));
+      
+      // STEP 3: Call start — backend self-heals (nukes old, starts fresh)
       await startDetection(newMode);
+      
+      // STEP 4: startDetection sets feedKey + feedsVisible=true → new img elements mount
     } finally {
       isSwitchingRef.current = false;
     }
@@ -242,8 +235,9 @@ const PotholeDetector = ({ onBack }) => {
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">TOP VIEW</span>
               </div>
-              {(viewMode === 'top' || viewMode === 'both') ? (
+              {(viewMode === 'top' || viewMode === 'both') && feedsVisible ? (
                 <img
+                  key={`top-${feedKey}`}
                   ref={topImgRef}
                   src={`${API_URL}/top_feed?t=${feedKey}`}
                   alt="Top Camera - Pothole Detection"
@@ -276,8 +270,9 @@ const PotholeDetector = ({ onBack }) => {
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">BOTTOM VIEW</span>
               </div>
-              {(viewMode === 'bottom' || viewMode === 'both') ? (
+              {(viewMode === 'bottom' || viewMode === 'both') && feedsVisible ? (
                 <img
+                  key={`bottom-${feedKey}`}
                   ref={bottomImgRef}
                   src={`${API_URL}/bottom_feed?t=${feedKey}`}
                   alt="Bottom Camera - Pothole Detection"

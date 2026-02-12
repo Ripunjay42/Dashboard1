@@ -9,6 +9,7 @@ const BlindSpotDetector = ({ onBack }) => {
   const [rightDanger, setRightDanger] = useState(false);
   const [feedKey, setFeedKey] = useState(Date.now()); // Cache buster for video feeds
   const [viewMode, setViewMode] = useState('left'); // 'left', 'right', or 'both' - default to left for less Jetson load
+  const [feedsVisible, setFeedsVisible] = useState(true); // Controls DOM mount/unmount of img elements
   const statusIntervalRef = useRef(null);
   const leftImgRef = useRef(null);
   const rightImgRef = useRef(null);
@@ -30,13 +31,8 @@ const BlindSpotDetector = ({ onBack }) => {
     return () => {
       isMountedRef.current = false;
       
-      // Clear streams FIRST to release browser connections
-      if (leftImgRef.current) {
-        leftImgRef.current.src = '';
-      }
-      if (rightImgRef.current) {
-        rightImgRef.current.src = '';
-      }
+      // Destroy img elements from DOM to kill MJPEG TCP connections
+      setFeedsVisible(false);
       
       if (statusIntervalRef.current) {
         clearInterval(statusIntervalRef.current);
@@ -99,8 +95,10 @@ const BlindSpotDetector = ({ onBack }) => {
         // Only update state if still mounted
         if (!isMountedRef.current) return;
         
-        // Generate new cache key to force fresh feed connections
+        // Generate new cache key AND remount img elements
+        // New key = React creates brand new <img> DOM elements = fresh TCP connections
         setFeedKey(Date.now());
+        setFeedsVisible(true);
         setIsActive(true);
         setLoading(false);
         setLoadingMessage('');
@@ -118,13 +116,8 @@ const BlindSpotDetector = ({ onBack }) => {
   };
 
   const stopDetection = async () => {
-    // Clear image sources FIRST to release browser HTTP connections
-    if (leftImgRef.current) {
-      leftImgRef.current.src = '';
-    }
-    if (rightImgRef.current) {
-      rightImgRef.current.src = '';
-    }
+    // DESTROY img elements from DOM to kill MJPEG TCP connections
+    setFeedsVisible(false);
     
     try {
       // Timeout the stop request to prevent hanging after long sessions
@@ -145,27 +138,32 @@ const BlindSpotDetector = ({ onBack }) => {
     setRightDanger(false);
   };
 
-  // Handle view mode change — REFRESH-LIKE behavior
-  // Just clear feeds and call start. Backend /start now self-heals:
-  // it force-stops any existing session before starting fresh.
-  // No separate /stop call needed. This is why "refresh always works".
+  // Handle view mode change — TRUE REFRESH behavior
+  // The critical insight: img.src='' does NOT close browser TCP connections.
+  // Only DESTROYING the DOM element (what refresh does) guarantees connection close.
+  // We use feedsVisible=false to unmount <img> elements from DOM, which kills
+  // the MJPEG HTTP connections at TCP level, then remount with a new key.
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode) return;
     if (isSwitchingRef.current) return;
     isSwitchingRef.current = true;
     
     try {
-      // Kill browser MJPEG connections (like refresh kills TCP connections)
-      if (leftImgRef.current) leftImgRef.current.src = '';
-      if (rightImgRef.current) rightImgRef.current.src = '';
-      
-      // Reset state (like component remounting on refresh)
+      // STEP 1: DESTROY img elements from DOM — this is what refresh does.
+      // React unmounts the <img>, browser sends TCP RST, Flask generator gets
+      // GeneratorExit, MJPEG stream thread dies. No lingering connections.
+      setFeedsVisible(false);
       setViewMode(newMode);
       setLeftDanger(false);
       setRightDanger(false);
       
-      // Just call start — backend handles cleanup internally (self-healing)
+      // STEP 2: Wait for React to flush the DOM removal + browser to close TCP
+      await new Promise(resolve => setTimeout(resolve, 50));
+      
+      // STEP 3: Call start — backend self-heals (nukes old session, starts fresh)
       await startDetection(newMode);
+      
+      // STEP 4: Remount fresh img elements (startDetection sets feedKey + feedsVisible)
     } finally {
       isSwitchingRef.current = false;
     }
@@ -242,8 +240,9 @@ const BlindSpotDetector = ({ onBack }) => {
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">LEFT MIRROR</span>
               </div>
-              {(viewMode === 'left' || viewMode === 'both') ? (
+              {(viewMode === 'left' || viewMode === 'both') && feedsVisible ? (
                 <img
+                  key={`left-${feedKey}`}
                   ref={leftImgRef}
                   src={`${API_URL}/left_feed?t=${feedKey}`}
                   alt="Left Blind Spot Feed"
@@ -276,8 +275,9 @@ const BlindSpotDetector = ({ onBack }) => {
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">RIGHT MIRROR</span>
               </div>
-              {(viewMode === 'right' || viewMode === 'both') ? (
+              {(viewMode === 'right' || viewMode === 'both') && feedsVisible ? (
                 <img
+                  key={`right-${feedKey}`}
                   ref={rightImgRef}
                   src={`${API_URL}/right_feed?t=${feedKey}`}
                   alt="Right Blind Spot Feed"
