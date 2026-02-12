@@ -98,7 +98,7 @@ def scan_cameras():
             continue
         dev_num = int(match.group(1))
         
-        # Only even-numbered devices (capture nodes on Jetson)
+        # Only even-numbered devices (capture nodes on Jetson only)
         if dev_num % 2 != 0:
             continue
         
