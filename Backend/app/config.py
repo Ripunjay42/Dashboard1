@@ -55,7 +55,10 @@ class Config:
             'DMS_CAMERA_ID': Config.DMS_CAMERA_ID,
         }
         
-        if not Config.IS_JETSON:
+        import os as _os
+        _is_linux = (_os.name == 'posix')
+        if not _is_linux:
+            # Windows: no /dev/video* scanning, use fallback IDs
             return defaults
         
         try:

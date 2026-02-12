@@ -136,7 +136,7 @@ class PotholeDetector:
                 self.device = 'cpu'
         elif torch.cuda.is_available():
             self.device = 'cuda'
-            print("✓ CUDA available")
+            print("✓ CUDA available (NUC/Desktop)")
         else:
             self.device = 'cpu'
             print("⚠️ Using CPU mode")
@@ -421,15 +421,14 @@ def get_camera_pipeline(camera_id=0):
         ]
     
     elif system == "Linux":
-        print("🐧 Linux detected - Using V4L2 GStreamer")
-        gst = (
-            f"v4l2src device=/dev/video{camera_id} ! "
-            "video/x-raw, width=640, height=480, framerate=30/1 ! "
-            "videoconvert ! "
-            "video/x-raw, format=BGR ! "
-            "appsink drop=true max-buffers=2"
-        )
-        return [(gst, cv2.CAP_GSTREAMER), (camera_id, cv2.CAP_V4L2)]
+        print("🐧 Linux (NUC) detected - Using V4L2")
+        # V4L2 is the most reliable backend for USB cameras on NUC/Linux.
+        # GStreamer may not be compiled into OpenCV on all Linux systems.
+        return [
+            (camera_id, cv2.CAP_V4L2),      # V4L2 FIRST (most reliable on NUC)
+            (camera_id, cv2.CAP_ANY),        # CAP_ANY as backup
+            (camera_id, None)                # Direct index (last resort)
+        ]
     
     else:
         print("🪟 Windows detected - Using DirectShow")

@@ -28,8 +28,9 @@ import subprocess
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CAMERA_CONFIG_FILE = os.path.join(_BACKEND_DIR, 'camera_config.json')
 
-# Detect Jetson
+# Detect platform
 _IS_JETSON = os.path.exists('/etc/nv_tegra_release')
+_IS_LINUX = (os.name == 'posix')
 
 # Cache: resolved once per app startup
 _resolved_cache = None
@@ -71,8 +72,33 @@ def _scan_all_cameras():
         dev_num = int(match.group(1))
         
         # On Jetson, only even-numbered devices are capture nodes
-        if dev_num % 2 != 0:
+        # On NUC/other Linux, check all devices (don't skip odd-numbered)
+        if _IS_JETSON and dev_num % 2 != 0:
             continue
+        
+        # On non-Jetson Linux (NUC), verify it's a capture device using v4l2-ctl
+        if not _IS_JETSON:
+            try:
+                result = subprocess.run(
+                    ['v4l2-ctl', '-d', dev, '--all'],
+                    capture_output=True, text=True, timeout=5
+                )
+                if 'Video Capture' not in result.stdout:
+                    continue
+            except Exception:
+                # v4l2-ctl not available, try opening with OpenCV as fallback
+                try:
+                    import cv2
+                    test_cap = cv2.VideoCapture(dev_num, cv2.CAP_V4L2)
+                    if not test_cap.isOpened():
+                        test_cap.release()
+                        continue
+                    ret, frame = test_cap.read()
+                    test_cap.release()
+                    if not ret or frame is None:
+                        continue
+                except Exception:
+                    continue
         
         props = _get_device_properties(dev)
         
@@ -150,7 +176,8 @@ def resolve_camera_id(role, fallback_id):
     Returns:
         int: The correct /dev/videoN index for this role
     """
-    if not _IS_JETSON:
+    if not _IS_LINUX:
+        # Windows: no /dev/video* scanning, use fallback
         return fallback_id
     
     global _resolved_cache
@@ -256,7 +283,7 @@ def get_all_camera_mappings():
     }
     
     global _resolved_cache
-    if _resolved_cache is None and _IS_JETSON:
+    if _resolved_cache is None and _IS_LINUX:
         _resolved_cache = _resolve_all()
     
     mappings = {}

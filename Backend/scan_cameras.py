@@ -98,8 +98,9 @@ def scan_cameras():
             continue
         dev_num = int(match.group(1))
         
-        # Only even-numbered devices (capture nodes on Jetson)
-        if dev_num % 2 != 0:
+        # On Jetson, only even-numbered devices are capture nodes
+        # On NUC/other Linux, check all devices
+        if is_jetson() and dev_num % 2 != 0:
             continue
         
         # Verify it's a capture device
