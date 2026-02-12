@@ -40,29 +40,23 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
             get_global_detector(model_path)
         
         # === SELF-HEALING START (like browser refresh) ===
-        # After long sessions, /stop may not fully cleanup (V4L2 stuck, lock held, etc).
-        # /start forces a full reset first. This is why "refresh always works".
+        # After long sessions, stop() can BLOCK (thread joins, V4L2 stuck, etc).
+        # Use non-blocking nuke instead: signal threads, force-release cameras,
+        # release lock. Then wait briefly for V4L2 to settle.
         if camera_manager is not None:
-            print("🔄 Self-healing: Cleaning up previous pothole session...")
+            print("🔄 Self-healing: Nuking previous pothole session...")
             _generation_id += 1  # Kill lingering MJPEG generators immediately
-            try:
-                camera_manager.stop()
-            except Exception as e:
-                print(f"⚠️ Previous session stop error (ignored): {e}")
-            try:
-                from app.services.camera_manager import release_camera_lock
-                release_camera_lock('pothole')
-            except:
-                pass
+            from app.services.camera_manager import force_nuke_manager
+            force_nuke_manager(camera_manager, 'pothole')
             camera_manager = None
-            print("✓ Previous pothole session cleaned up")
         
         if video_manager is not None:
-            try:
-                video_manager.stop()
-            except:
-                pass
+            from app.services.camera_manager import force_nuke_manager
+            force_nuke_manager(video_manager, 'pothole')
             video_manager = None
+        
+        # V4L2 settle time — give kernel time to release device after cap.release()
+        time.sleep(0.3)
         
         manager = initialize_cameras(top_cam_id, bottom_cam_id, camera_mode)
         
@@ -122,37 +116,29 @@ def stop_detection():
     
     # Prevent concurrent start/stop operations with timeout
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
-        print("⚠️ Could not acquire lock for stop, force-signaling...")
-        # Force-signal stop (non-blocking, safe without lock)
+        print("⚠️ Could not acquire lock for stop, nuking...")
+        from app.services.camera_manager import force_nuke_manager
         for mgr in [camera_manager, video_manager]:
             if mgr is not None:
-                try:
-                    mgr.is_running = False
-                    mgr._stop_event.set()
-                except:
-                    pass
+                force_nuke_manager(mgr, 'pothole')
+        camera_manager = None
+        video_manager = None
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
-        # Stop dual camera manager if active
-        if camera_manager is not None:
-            print("   Stopping dual camera manager...")
-            try:
-                camera_manager.stop()
-            except Exception as e:
-                print(f"   ⚠️ Error during stop: {e}")
-            camera_manager = None
-            print("   ✓ Dual camera manager stopped")
+        from app.services.camera_manager import force_nuke_manager
         
-        # Stop old single camera manager if active (backward compatibility)
+        # Nuke dual camera manager (non-blocking)
+        if camera_manager is not None:
+            print("   Nuking dual camera manager...")
+            force_nuke_manager(camera_manager, 'pothole')
+            camera_manager = None
+        
+        # Nuke old single camera manager (backward compatibility)
         if video_manager is not None:
-            print("   Stopping single camera manager...")
-            try:
-                video_manager.stop()
-            except Exception as e:
-                print(f"   ⚠️ Error during stop: {e}")
+            print("   Nuking single camera manager...")
+            force_nuke_manager(video_manager, 'pothole')
             video_manager = None
-            print("   ✓ Single camera manager stopped")
         
         # NOTE: Do NOT unload the model here - it's cached as a singleton.
         # Reloading the UNet model takes 5-10s on Jetson and kills view-switch speed.

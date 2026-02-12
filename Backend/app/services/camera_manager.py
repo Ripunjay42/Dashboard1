@@ -175,6 +175,53 @@ def wait_for_camera_ready(camera_id, max_wait=2.0):
     return False
 
 
+def force_nuke_manager(manager, service_name):
+    """
+    NON-BLOCKING emergency kill of a camera manager.
+    
+    Unlike manager.stop() which waits for thread joins and can hang,
+    this just signals stop + force-releases cameras in daemon threads.
+    This mimics what happens during browser refresh:
+    - Old threads are abandoned (daemon threads die on their own)
+    - Camera caps are released in background
+    - Camera lock is freed immediately
+    
+    Used by self-healing /start to nuke stuck sessions.
+    """
+    if manager is None:
+        return
+    
+    # STEP 1: Signal all threads to stop (instant, non-blocking)
+    try:
+        if hasattr(manager, '_stop_event'):
+            manager._stop_event.set()
+        if hasattr(manager, 'running'):
+            manager.running = False
+        if hasattr(manager, 'active'):
+            manager.active = False
+        if hasattr(manager, 'is_running'):
+            manager.is_running = False
+    except Exception as e:
+        print(f"⚠️ Nuke signal error for {service_name}: {e}")
+    
+    # STEP 2: Force-release all camera caps in daemon threads (non-blocking)
+    # These are the attrs used across blindspot/pothole/dms detectors
+    cap_attrs = ['left_cap', 'right_cap', 'top_cap', 'bottom_cap', 'cap']
+    for attr in cap_attrs:
+        try:
+            cap = getattr(manager, attr, None)
+            if cap is not None:
+                force_release_camera(cap, f"{service_name}-{attr}")
+                setattr(manager, attr, None)
+        except Exception:
+            pass
+    
+    # STEP 3: Release camera lock (instant)
+    release_camera_lock(service_name)
+    
+    print(f"💥 Nuked {service_name} manager (non-blocking)")
+
+
 def cleanup_all_cameras():
     """
     Emergency cleanup - release all camera resources.

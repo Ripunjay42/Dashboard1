@@ -28,21 +28,16 @@ def start_detection(camera_id):
         import time
         
         # === SELF-HEALING START (like browser refresh) ===
-        # Force cleanup any existing session before starting fresh.
+        # Non-blocking nuke: signal threads, force-release cameras, release lock.
         if dms_manager is not None:
-            print("🔄 Self-healing: Cleaning up previous DMS session...")
+            print("🔄 Self-healing: Nuking previous DMS session...")
             _generation_id += 1  # Kill lingering MJPEG generators immediately
-            try:
-                dms_manager.stop()
-            except Exception as e:
-                print(f"⚠️ Previous DMS stop error (ignored): {e}")
-            try:
-                from app.services.camera_manager import release_camera_lock
-                release_camera_lock('dms')
-            except:
-                pass
+            from app.services.camera_manager import force_nuke_manager
+            force_nuke_manager(dms_manager, 'dms')
             dms_manager = None
-            print("✓ Previous DMS session cleaned up")
+            # V4L2 settle time
+            time.sleep(0.3)
+            print("✓ Previous DMS session nuked")
         
         manager = initialize_stream(camera_id)
         
@@ -70,30 +65,19 @@ def stop_detection():
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
-        # Force-signal stop (non-blocking, safe without lock)
         if dms_manager is not None:
-            print("⚠️ CLEANUP: Lock busy, force-signaling DMS stop...")
-            try:
-                dms_manager.is_running = False
-                dms_manager._stop_event.set()
-            except Exception as e:
-                print(f"❌ CLEANUP: Force-signal failed: {e}")
+            print("⚠️ CLEANUP: Lock busy, nuking DMS manager...")
+            from app.services.camera_manager import force_nuke_manager
+            force_nuke_manager(dms_manager, 'dms')
+            dms_manager = None
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
         if dms_manager is not None:
-            print("🧹 CLEANUP: Stopping DMS detection...")
-            try:
-                dms_manager.stop()
-            except Exception as e:
-                print(f"❌ Error during DMS stop: {e}")
-                # Force release camera lock in case stop() didn't reach it
-                try:
-                    from app.services.camera_manager import release_camera_lock
-                    release_camera_lock('dms')
-                except:
-                    pass
-            dms_manager = None  # ALWAYS reset for fresh initialization
+            print("🧹 CLEANUP: Nuking DMS detection...")
+            from app.services.camera_manager import force_nuke_manager
+            force_nuke_manager(dms_manager, 'dms')
+            dms_manager = None
             
             # JETSON: Clear CUDA cache if available
             if torch.cuda.is_available():

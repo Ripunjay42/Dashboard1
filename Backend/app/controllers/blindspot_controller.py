@@ -29,23 +29,21 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
         from app.services.camera_manager import acquire_camera_lock, release_camera_lock
         
         # === SELF-HEALING START (like browser refresh) ===
-        # After long sessions, /stop may not fully cleanup (V4L2 stuck, lock held, etc).
-        # Instead of relying on a separate /stop call, /start forces a full reset first.
-        # This is why "refresh always works" — it kills everything and starts fresh.
+        # After long sessions, stop() can BLOCK (thread joins, V4L2 stuck, etc).
+        # Instead of calling stop() (which hangs), we do a NON-BLOCKING nuke:
+        # signal threads, force-release cameras in daemon threads, release lock.
+        # Then wait briefly for V4L2 to settle (this is the "time gap" that
+        # makes browser refresh work — old device releases before new open).
         if camera_manager is not None:
-            print("🔄 Self-healing: Cleaning up previous blindspot session...")
+            print("🔄 Self-healing: Nuking previous blindspot session...")
             _generation_id += 1  # Kill lingering MJPEG generators immediately
-            try:
-                camera_manager.stop()
-            except Exception as e:
-                print(f"⚠️ Previous session stop error (ignored): {e}")
-            # Force release camera lock even if stop() didn't
-            try:
-                release_camera_lock('blindspot')
-            except:
-                pass
+            from app.services.camera_manager import force_nuke_manager
+            force_nuke_manager(camera_manager, 'blindspot')
             camera_manager = None
-            print("✓ Previous blindspot session cleaned up")
+            # V4L2 settle time — give kernel time to release device after cap.release()
+            # This is the "time gap" that makes refresh work but instant switch doesn't
+            time.sleep(0.3)
+            print("✓ Previous blindspot session nuked")
         
         manager = initialize_cameras(left_cam_id, right_cam_id, camera_mode)
         
@@ -120,32 +118,20 @@ def stop_detection():
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
-        # Lock busy - someone else is cleaning up
-        # Force-signal the manager to stop immediately (non-blocking, safe without lock)
+        # Lock busy - use non-blocking nuke instead of just signaling
         if camera_manager is not None:
-            print("⚠️ CLEANUP: Lock busy, force-signaling stop...")
-            try:
-                camera_manager.running = False
-                camera_manager.active = False
-                camera_manager._stop_event.set()
-            except Exception as e:
-                print(f"❌ CLEANUP: Force-signal failed: {e}")
+            print("⚠️ CLEANUP: Lock busy, nuking blindspot manager...")
+            from app.services.camera_manager import force_nuke_manager
+            force_nuke_manager(camera_manager, 'blindspot')
+            camera_manager = None
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
         if camera_manager is not None:
             print("🧹 CLEANUP: Stopping blindspot detection...")
-            try:
-                camera_manager.stop()  # This handles camera release and lock release internally
-            except Exception as e:
-                print(f"❌ Error during blindspot stop: {e}")
-                # Force release camera lock in case stop() didn't reach it
-                try:
-                    from app.services.camera_manager import release_camera_lock
-                    release_camera_lock('blindspot')
-                except:
-                    pass
-            camera_manager = None  # ALWAYS reset for fresh initialization on next start
+            from app.services.camera_manager import force_nuke_manager
+            force_nuke_manager(camera_manager, 'blindspot')
+            camera_manager = None
             
             # JETSON: Clear CUDA cache if available
             if torch.cuda.is_available():
