@@ -228,8 +228,10 @@ print_ok "Frontend built → $FRONTEND_DIR/dist/"
 # ─── Step 7: Configure vite for backend proxy ────────────────
 print_step "Step 7/8 · Configuring frontend API proxy"
 
-# Update vite.config.js to proxy /api calls to Flask backend
-cat > "$FRONTEND_DIR/vite.config.js" << 'VITE_EOF'
+# Only create vite.config.js if it doesn't exist (don't overwrite custom configs)
+if [ ! -f "$FRONTEND_DIR/vite.config.js" ]; then
+    echo "  Creating vite.config.js..."
+    cat > "$FRONTEND_DIR/vite.config.js" << 'VITE_EOF'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -248,6 +250,10 @@ export default defineConfig({
   },
 })
 VITE_EOF
+    print_ok "Vite config created"
+else
+    print_ok "Vite config already exists (skipped)"
+fi
 
 print_ok "Vite proxy configured (frontend :5173 → backend :5000)"
 
