@@ -102,28 +102,54 @@ def scan_cameras():
     
     print(f"  Found {len(video_devices)} /dev/video* device(s), scanning...")
     
+    # Import OpenCV for fallback verification
+    try:
+        import cv2
+        opencv_available = True
+    except ImportError:
+        opencv_available = False
+        print("  [!] OpenCV not available, using v4l2-ctl only")
+    
     for dev in video_devices:
         match = re.search(r'(\d+)$', dev)
         if not match:
             continue
         dev_num = int(match.group(1))
         
-        # Only even-numbered devices (capture nodes on Jetson only)
+        # Only even-numbered devices (capture nodes on Jetson)
         if dev_num % 2 != 0:
             continue
         
-        # Verify it's a capture device
+        # Try v4l2-ctl first (works on most Jetsons)
+        is_capture_device = False
         try:
             result = subprocess.run(
                 ['v4l2-ctl', '-d', dev, '--all'],
                 capture_output=True, text=True, timeout=5
             )
-            if 'Video Capture' not in result.stdout:
-                continue
-        except Exception as e:
-            print(f"  [!] Error checking {dev}: {e}")
+            if 'Video Capture' in result.stdout:
+                is_capture_device = True
+                print(f"  {dev} verified with v4l2-ctl")
+        except Exception:
+            pass
+        
+        # Fallback to OpenCV if v4l2-ctl didn't work
+        if not is_capture_device and opencv_available:
+            try:
+                cap = cv2.VideoCapture(dev_num, cv2.CAP_V4L2)
+                if cap.isOpened():
+                    ret, frame = cap.read()
+                    cap.release()
+                    if ret and frame is not None:
+                        is_capture_device = True
+                        print(f"  {dev} verified with OpenCV")
+            except Exception:
+                pass
+        
+        if not is_capture_device:
             continue
         
+        # Get device properties from udevadm
         props = get_device_properties(dev)
         
         camera_info = {
