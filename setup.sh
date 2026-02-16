@@ -135,7 +135,21 @@ if [ -d "$VENV_DIR" ]; then
 fi
 
 echo "  Creating fresh virtualenv at $VENV_DIR ..."
-python3.10 -m venv "$VENV_DIR"
+python3.10 -m venv "$VENV_DIR" || {
+    print_fail "Failed to create virtualenv!"
+    print_fail "Try manually: sudo apt-get install --reinstall python3.10-venv python3.10-distutils"
+    exit 1
+}
+
+# Verify activate file exists
+if [ ! -f "$VENV_DIR/bin/activate" ]; then
+    print_fail "Virtualenv created but activate script missing!"
+    print_fail "This means python3.10-venv is broken. Run:"
+    echo "  sudo apt-get remove python3.10-venv"
+    echo "  sudo apt-get install python3.10-venv python3.10-distutils"
+    exit 1
+fi
+
 print_ok "Virtualenv created"
 
 # Activate
