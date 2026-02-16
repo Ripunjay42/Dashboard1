@@ -272,12 +272,8 @@ else
     print_warn "Make sure cameras are connected and permissions are set."
     echo ""
 fi
-VITE_EOF
 
-print_ok "Vite proxy configured (frontend :5173 → backend :5000)"
-
-# ─── Step 8: Camera scan & role assignment ────────────────────
-print_step "Step 8/8 · Camera scanning & role assignment"
+cd "$SCRIPTS_DIR"
 
 echo "  Detecting connected cameras..."
 echo ""
