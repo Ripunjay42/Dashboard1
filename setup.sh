@@ -22,9 +22,9 @@ CYAN='\033[0;36m'
 NC='\033[0m'
 
 print_step() { echo -e "\n${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"; echo -e "${GREEN}  $1${NC}"; echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"; }
-print_warn()  { echo -e "${YELLOW}  ⚠️  $1${NC}"; }
-print_ok()    { echo -e "${GREEN}  ✅ $1${NC}"; }
-print_fail()  { echo -e "${RED}  ❌ $1${NC}"; }
+print_warn()  { echo -e "${YELLOW}  [!] $1${NC}"; }
+print_ok()    { echo -e "${GREEN}  [OK] $1${NC}"; }
+print_fail()  { echo -e "${RED}  [ERROR] $1${NC}"; }
 
 # ─── Pre-flight checks ───────────────────────────────────────
 echo ""
@@ -60,10 +60,22 @@ sudo apt-get install -y -qq \
 
 print_ok "System packages installed"
 
+# Ensure v4l-utils is properly installed
+echo "  Verifying v4l-utils installation..."
+sudo apt-get install -y v4l-utils
+if command -v v4l2-ctl &>/dev/null; then
+    V4L_VER=$(v4l2-ctl --version 2>&1 | head -1)
+    print_ok "v4l-utils ready: $V4L_VER"
+else
+    print_fail "v4l2-ctl still not available after installation!"
+    exit 1
+fi
+
 # ─── Step 2: Camera permissions & Jetson perf ────────────────
 print_step "Step 2/8 · Camera permissions & performance mode"
 
 sudo usermod -a -G video "$USER" 2>/dev/null || true
+print_ok "User added to video group (logout/login required for permissions)"
 
 # Swap (prevents OOM on model loading)
 current_swap=$(free -m | grep Swap | awk '{print $2}')
@@ -235,6 +247,22 @@ export default defineConfig({
     },
   },
 })
+echo "  [!] If no cameras are detected, you may need to:"
+echo "      1. Log out and log back in (for video group permissions)"
+echo "      2. Reconnect cameras"
+echo "      3. Run manually later: python scripts/scan_cameras.py"
+echo ""
+
+# Check if cameras are accessible
+if ls /dev/video* &>/dev/null; then
+    echo "  Found video devices:"
+    ls -la /dev/video* | head -10
+    echo ""
+else
+    print_warn "No /dev/video* devices found!"
+    print_warn "Make sure cameras are connected and permissions are set."
+    echo ""
+fi
 VITE_EOF
 
 print_ok "Vite proxy configured (frontend :5173 → backend :5000)"
@@ -251,7 +279,7 @@ python "$SCRIPTS_DIR/scan_cameras.py"
 # ─── Done ─────────────────────────────────────────────────────
 echo ""
 echo "╔═══════════════════════════════════════════════════════╗"
-echo "║              ✅  SETUP COMPLETE!                      ║"
+echo "║              SETUP COMPLETE!                          ║"
 echo "╠═══════════════════════════════════════════════════════╣"
 echo "║                                                       ║"
 echo "║  To start the dashboard:                              ║"

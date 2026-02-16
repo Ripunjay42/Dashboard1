@@ -92,7 +92,17 @@ def scan_cameras():
         return cameras
     
     # Linux/Jetson: scan /dev/video* with udevadm
-    for dev in sorted(glob.glob('/dev/video*')):
+    video_devices = sorted(glob.glob('/dev/video*'))
+    if not video_devices:
+        print("  [!] No /dev/video* devices found.")
+        print("      - Check if cameras are connected")
+        print("      - Run: ls -la /dev/video*")
+        print("      - Check permissions: groups (should include 'video')")
+        return cameras
+    
+    print(f"  Found {len(video_devices)} /dev/video* device(s), scanning...")
+    
+    for dev in video_devices:
         match = re.search(r'(\d+)$', dev)
         if not match:
             continue
@@ -110,7 +120,8 @@ def scan_cameras():
             )
             if 'Video Capture' not in result.stdout:
                 continue
-        except Exception:
+        except Exception as e:
+            print(f"  [!] Error checking {dev}: {e}")
             continue
         
         props = get_device_properties(dev)
@@ -138,7 +149,7 @@ def display_cameras(cameras):
     for i, cam in enumerate(cameras):
         idx = cam['index']
         print(f"  {'─' * 50}")
-        print(f"  📹 Camera #{i+1}  —  {cam['device']}  (index {idx})")
+        print(f"  Camera #{i+1}  —  {cam['device']}  (index {idx})")
         print(f"     Vendor:    {cam.get('vendor', 'unknown')}")
         print(f"     Model:     {cam.get('model', 'unknown')}")
         
@@ -184,7 +195,7 @@ def assign_roles(cameras):
             choice = input("    Assign role [1-5, s=skip]: ").strip().lower()
             
             if choice == 's':
-                print("    ⏭️  Skipped\n")
+                print("    [SKIP] Skipped\n")
                 break
             
             if choice in ROLES:
@@ -193,17 +204,17 @@ def assign_roles(cameras):
                 # Check duplicate
                 if role_name in assigned_roles:
                     prev_cam = assigned_roles[role_name]
-                    print(f"    ⚠️  '{role_name}' already assigned to Camera #{prev_cam+1}")
+                    print(f"    [!] '{role_name}' already assigned to Camera #{prev_cam+1}")
                     confirm = input("    Reassign? [y/n]: ").strip().lower()
                     if confirm != 'y':
                         continue
                 
                 assignments[role_name] = cam
                 assigned_roles[role_name] = i
-                print(f"    ✅ Assigned as: {role_name}\n")
+                print(f"    [OK] Assigned as: {role_name}\n")
                 break
             else:
-                print("    ❌ Invalid. Enter 1-5 or s.")
+                print("    [ERROR] Invalid. Enter 1-5 or s.")
     
     return assignments
 
@@ -256,7 +267,7 @@ def main():
     # Show existing config
     existing = load_existing_config()
     if existing and existing.get('cameras'):
-        print("\n  📋 Existing configuration:")
+        print("\n  Existing configuration:")
         for role, cam in existing['cameras'].items():
             vid = cam.get('vendor_id', '?')
             pid = cam.get('model_id', '?')
@@ -269,11 +280,11 @@ def main():
             return
     
     # Scan cameras
-    print("\n  🔍 Scanning for connected cameras...")
+    print("\n  Scanning for connected cameras...")
     cameras = scan_cameras()
     
     if not cameras:
-        print("\n  ❌ No cameras found!")
+        print("\n  [ERROR] No cameras found!")
         print("     Make sure cameras are plugged in and try again.\n")
         sys.exit(1)
     
@@ -284,7 +295,7 @@ def main():
     assignments = assign_roles(cameras)
     
     if not assignments:
-        print("  ❌ No roles assigned. Nothing saved.\n")
+        print("  [ERROR] No roles assigned. Nothing saved.\n")
         sys.exit(1)
     
     # Save
@@ -292,9 +303,9 @@ def main():
     
     print()
     print("=" * 58)
-    print("  ✅ Configuration Saved!")
+    print("  Configuration Saved!")
     print("=" * 58)
-    print(f"\n  📁 File: {path}")
+    print(f"\n  File: {path}")
     print(f"\n  Saved {len(assignments)} camera mapping(s):")
     for role, cam in assignments.items():
         print(f"     {role:20s} → {cam['device']} ({cam.get('vendor','?')} {cam.get('model','?')})")
@@ -303,7 +314,7 @@ def main():
     print("  Now when you reboot, the backend will auto-detect")
     print("  the correct /dev/videoN index for each camera.")
     print()
-    print("  🔄 To reconfigure: python scan_cameras.py")
+    print("  To reconfigure: python scan_cameras.py")
     print()
 
 
