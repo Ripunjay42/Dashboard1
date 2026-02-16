@@ -247,6 +247,15 @@ export default defineConfig({
     },
   },
 })
+VITE_EOF
+
+print_ok "Vite proxy configured (frontend :5173 → backend :5000)"
+
+# ─── Step 8: Camera scan & role assignment ────────────────────
+print_step "Step 8/8 · Camera scanning & role assignment"
+
+echo "  Detecting connected cameras..."
+echo ""
 echo "  [!] If no cameras are detected, you may need to:"
 echo "      1. Log out and log back in (for video group permissions)"
 echo "      2. Reconnect cameras"
