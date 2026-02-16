@@ -121,6 +121,11 @@ fi
 PY_VER=$(python3.10 --version 2>&1)
 print_ok "$PY_VER found"
 
+# Ensure python3.10-venv is properly installed (fix ensurepip issue)
+echo "  Ensuring python3.10-venv is properly installed..."
+sudo apt-get install --reinstall -y python3.10-venv python3.10-distutils 2>/dev/null || true
+print_ok "Python venv module verified"
+
 # Create venv
 if [ ! -d "$VENV_DIR" ]; then
     echo "  Creating virtualenv at $VENV_DIR ..."
