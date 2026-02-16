@@ -1,0 +1,239 @@
+#!/bin/bash
+#═══════════════════════════════════════════════════════════════
+#  SETUP SCRIPT — Experience Centre Dashboard (Jetson JetPack 6.2)
+#═══════════════════════════════════════════════════════════════
+#  Run once on a fresh Jetson with JetPack 6.2 flashed.
+#  Sets up: system deps → Python 3.10 venv → Jetson PyTorch (CUDA 12.6)
+#           → backend deps → Node.js + frontend build → camera config
+#═══════════════════════════════════════════════════════════════
+
+set -e
+
+PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BACKEND_DIR="$PROJECT_DIR/Backend"
+FRONTEND_DIR="$PROJECT_DIR/frontend"
+SCRIPTS_DIR="$PROJECT_DIR/scripts"
+VENV_DIR="$BACKEND_DIR/venv"
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+print_step() { echo -e "\n${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"; echo -e "${GREEN}  $1${NC}"; echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"; }
+print_warn()  { echo -e "${YELLOW}  ⚠️  $1${NC}"; }
+print_ok()    { echo -e "${GREEN}  ✅ $1${NC}"; }
+print_fail()  { echo -e "${RED}  ❌ $1${NC}"; }
+
+# ─── Pre-flight checks ───────────────────────────────────────
+echo ""
+echo "╔═══════════════════════════════════════════════════════╗"
+echo "║   Experience Centre Dashboard — Jetson Setup          ║"
+echo "║   JetPack 6.2 · CUDA 12.6 · Python 3.10              ║"
+echo "╚═══════════════════════════════════════════════════════╝"
+
+if [ ! -f /etc/nv_tegra_release ]; then
+    print_fail "This is NOT a Jetson device. This script is Jetson-only."
+    exit 1
+fi
+
+echo ""
+echo "  Detected Jetson platform ✓"
+cat /etc/nv_tegra_release 2>/dev/null | head -1
+echo ""
+
+# ─── Step 1: System dependencies ─────────────────────────────
+print_step "Step 1/8 · Installing system packages"
+
+sudo apt-get update -qq
+sudo apt-get install -y -qq \
+    python3.10 python3.10-venv python3.10-dev \
+    python3-pip \
+    libopencv-dev libopencv-contrib-dev \
+    libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+    gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
+    v4l-utils \
+    curl wget git \
+    libopenblas-dev libjpeg-dev libpng-dev \
+    nginx 2>/dev/null || true
+
+print_ok "System packages installed"
+
+# ─── Step 2: Camera permissions & Jetson perf ────────────────
+print_step "Step 2/8 · Camera permissions & performance mode"
+
+sudo usermod -a -G video "$USER" 2>/dev/null || true
+
+# Swap (prevents OOM on model loading)
+current_swap=$(free -m | grep Swap | awk '{print $2}')
+if [ "$current_swap" -lt 2000 ]; then
+    echo "  Creating 4GB swap..."
+    sudo fallocate -l 4G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
+    sudo chmod 600 /swapfile
+    sudo mkswap /swapfile
+    sudo swapon /swapfile
+    grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+    print_ok "4GB swap created"
+else
+    print_ok "Swap already sufficient (${current_swap}MB)"
+fi
+
+# Max performance
+sudo nvpmodel -m 0 2>/dev/null || true
+sudo jetson_clocks 2>/dev/null || true
+print_ok "Jetson set to MAXN performance mode"
+
+# ─── Step 3: Verify CUDA 12.6 ────────────────────────────────
+print_step "Step 3/8 · Verifying CUDA 12.6"
+
+if command -v nvcc &>/dev/null; then
+    CUDA_VER=$(nvcc --version | grep -oP 'release \K[0-9.]+')
+    print_ok "CUDA $CUDA_VER found"
+else
+    print_warn "nvcc not found — installing cuda-toolkit-12-6"
+    sudo apt-get install -y cuda-toolkit-12-6
+fi
+
+# cuSPARSELt (required by torch)
+if [ ! -f /usr/local/cuda/lib64/libcusparseLt.so ]; then
+    print_warn "cuSPARSELt missing — installing"
+    cd /tmp
+    wget -q https://developer.download.nvidia.com/compute/cusparselt/redist/libcusparse_lt/linux-sbsa/libcusparse_lt-linux-sbsa-0.5.2.1-archive.tar.xz
+    tar xf libcusparse_lt-linux-sbsa-0.5.2.1-archive.tar.xz
+    sudo cp -a libcusparse_lt-linux-sbsa-0.5.2.1-archive/include/* /usr/local/cuda/include/
+    sudo cp -a libcusparse_lt-linux-sbsa-0.5.2.1-archive/lib/* /usr/local/cuda/lib64/
+    rm -rf libcusparse_lt-linux-sbsa-0.5.2.1-archive*
+    print_ok "cuSPARSELt installed"
+else
+    print_ok "cuSPARSELt already present"
+fi
+
+# ─── Step 4: Python 3.10 venv + Jetson PyTorch ───────────────
+print_step "Step 4/8 · Setting up Python 3.10 virtualenv with Jetson PyTorch"
+
+# Verify python3.10 exists
+if ! command -v python3.10 &>/dev/null; then
+    print_fail "python3.10 not found! Install it: sudo apt install python3.10 python3.10-venv"
+    exit 1
+fi
+
+PY_VER=$(python3.10 --version 2>&1)
+print_ok "$PY_VER found"
+
+# Create venv
+if [ ! -d "$VENV_DIR" ]; then
+    echo "  Creating virtualenv at $VENV_DIR ..."
+    python3.10 -m venv "$VENV_DIR"
+    print_ok "Virtualenv created"
+else
+    print_ok "Virtualenv already exists"
+fi
+
+# Activate
+source "$VENV_DIR/bin/activate"
+
+# Upgrade pip
+pip install --upgrade pip setuptools wheel -q
+
+# Install Jetson-specific PyTorch (CUDA 12.6 — from Jetson AI Lab)
+echo "  Installing PyTorch 2.8.0 + torchvision 0.23.0 (Jetson CUDA 12.6)..."
+pip install torch==2.8.0 torchvision==0.23.0 --index-url=https://pypi.jetson-ai-lab.io/jp6/cu126
+
+print_ok "Jetson PyTorch installed with CUDA support"
+
+# ─── Step 5: Backend Python dependencies ─────────────────────
+print_step "Step 5/8 · Installing backend Python dependencies"
+
+cd "$BACKEND_DIR"
+
+# Create a filtered requirements (exclude torch/torchvision — already installed from Jetson wheel)
+grep -viE '^(torch==|torchvision==)' requirements.txt > /tmp/requirements_filtered.txt
+
+pip install -r /tmp/requirements_filtered.txt -q
+rm -f /tmp/requirements_filtered.txt
+
+# Verify critical imports
+python -c "
+import torch, torchvision, cv2, flask
+print(f'  torch {torch.__version__}  CUDA: {torch.cuda.is_available()}')
+print(f'  torchvision {torchvision.__version__}')
+print(f'  OpenCV {cv2.__version__}')
+print(f'  Flask {flask.__version__}')
+"
+
+print_ok "Backend dependencies installed"
+
+# ─── Step 6: Node.js + Frontend build ────────────────────────
+print_step "Step 6/8 · Setting up Node.js & building frontend"
+
+# Install Node.js 20 LTS if not present
+if ! command -v node &>/dev/null || [ "$(node -v | cut -d. -f1 | tr -d 'v')" -lt 18 ]; then
+    echo "  Installing Node.js 20 LTS..."
+    curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+    sudo apt-get install -y nodejs
+fi
+
+NODE_VER=$(node -v)
+NPM_VER=$(npm -v)
+print_ok "Node $NODE_VER / npm $NPM_VER"
+
+# Install frontend deps and build
+cd "$FRONTEND_DIR"
+echo "  Installing frontend dependencies..."
+npm install --silent 2>&1 | tail -1
+
+echo "  Building production frontend..."
+npm run build
+
+print_ok "Frontend built → $FRONTEND_DIR/dist/"
+
+# ─── Step 7: Configure vite for backend proxy ────────────────
+print_step "Step 7/8 · Configuring frontend API proxy"
+
+# Update vite.config.js to proxy /api calls to Flask backend
+cat > "$FRONTEND_DIR/vite.config.js" << 'VITE_EOF'
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
+
+export default defineConfig({
+  plugins: [react(), tailwindcss()],
+  server: {
+    host: '0.0.0.0',
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:5000',
+        changeOrigin: true,
+      },
+    },
+  },
+})
+VITE_EOF
+
+print_ok "Vite proxy configured (frontend :5173 → backend :5000)"
+
+# ─── Step 8: Camera scan & role assignment ────────────────────
+print_step "Step 8/8 · Camera scanning & role assignment"
+
+echo "  Detecting connected cameras..."
+echo ""
+
+cd "$SCRIPTS_DIR"
+python "$SCRIPTS_DIR/scan_cameras.py"
+
+# ─── Done ─────────────────────────────────────────────────────
+echo ""
+echo "╔═══════════════════════════════════════════════════════╗"
+echo "║              ✅  SETUP COMPLETE!                      ║"
+echo "╠═══════════════════════════════════════════════════════╣"
+echo "║                                                       ║"
+echo "║  To start the dashboard:                              ║"
+echo "║    cd $(basename "$PROJECT_DIR") && ./start.sh        ║"
+echo "║                                                       ║"
+echo "║  To reconfigure cameras later:                        ║"
+echo "║    python scripts/scan_cameras.py                     ║"
+echo "║                                                       ║"
+echo "╚═══════════════════════════════════════════════════════╝"
+echo ""

@@ -7,13 +7,11 @@ class Config:
     # Detect if running on Jetson device
     IS_JETSON = os.path.exists('/etc/nv_tegra_release') or 'jetson' in platform.processor().lower()
     
-    # Pothole detection model paths (platform-specific)
-    if IS_JETSON:
-        # PyTorch model for Jetson (UNetResNet50)
-        MODEL_PATH = os.environ.get('MODEL_PATH') or '/home/cdac/Desktop/mlmodels/retrained_best_model_v5.pth'
-    else:
-        # PyTorch model for Windows/Linux (UNetResNet50)
-        MODEL_PATH = os.environ.get('MODEL_PATH') or r"C:\Users\ripunjay\Desktop\ml_models\retrained_best_model_v5.pth"
+    # Base directory (Backend folder)
+    BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    
+    # Pothole detection model path (loaded from Backend folder)
+    MODEL_PATH = os.environ.get('MODEL_PATH') or os.path.join(BASE_DIR, 'retrained_best_model_v5.pth')
     
     # YOLO model paths for blind spot detection (platform-specific)
     if IS_JETSON:

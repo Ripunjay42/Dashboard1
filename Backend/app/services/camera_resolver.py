@@ -24,9 +24,10 @@ import json
 import glob
 import subprocess
 
-# Path to saved camera config (relative to Backend/ folder)
+# Path to saved camera config (in scripts/ folder)
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-CAMERA_CONFIG_FILE = os.path.join(_BACKEND_DIR, 'camera_config.json')
+_PROJECT_DIR = os.path.dirname(_BACKEND_DIR)
+CAMERA_CONFIG_FILE = os.path.join(_PROJECT_DIR, 'scripts', 'camera_config.json')
 
 # Detect Jetson
 _IS_JETSON = os.path.exists('/etc/nv_tegra_release')

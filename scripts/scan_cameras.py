@@ -28,7 +28,7 @@ import glob
 import subprocess
 import platform
 
-# Config file path (saved in Backend/ folder alongside this script)
+# Config file path (saved in scripts/ folder for portability)
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(SCRIPT_DIR, 'camera_config.json')
 
