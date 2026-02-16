@@ -69,6 +69,8 @@ sudo usermod -a -G video "$USER" 2>/dev/null || true
 current_swap=$(free -m | grep Swap | awk '{print $2}')
 if [ "$current_swap" -lt 2000 ]; then
     echo "  Creating 4GB swap..."
+    sudo swapoff /swapfile 2>/dev/null || true
+    sudo rm -f /swapfile
     sudo fallocate -l 4G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
     sudo chmod 600 /swapfile
     sudo mkswap /swapfile
@@ -95,7 +97,7 @@ else
     sudo apt-get install -y cuda-toolkit-12-6
 fi
 
-# cuSPARSELt (required by torch)
+# cuecho "  Installing cuSPARSELt...
 if [ ! -f /usr/local/cuda/lib64/libcusparseLt.so ]; then
     print_warn "cuSPARSELt missing — installing"
     cd /tmp
@@ -126,14 +128,15 @@ echo "  Ensuring python3.10-venv is properly installed..."
 sudo apt-get install --reinstall -y python3.10-venv python3.10-distutils 2>/dev/null || true
 print_ok "Python venv module verified"
 
-# Create venv
-if [ ! -d "$VENV_DIR" ]; then
-    echo "  Creating virtualenv at $VENV_DIR ..."
-    python3.10 -m venv "$VENV_DIR"
-    print_ok "Virtualenv created"
-else
-    print_ok "Virtualenv already exists"
+# Remove old venv and create fresh one
+if [ -d "$VENV_DIR" ]; then
+    echo "  Removing existing virtualenv..."
+    rm -rf "$VENV_DIR"
 fi
+
+echo "  Creating fresh virtualenv at $VENV_DIR ..."
+python3.10 -m venv "$VENV_DIR"
+print_ok "Virtualenv created"
 
 # Activate
 source "$VENV_DIR/bin/activate"
@@ -181,7 +184,10 @@ fi
 
 NODE_VER=$(node -v)
 NPM_VER=$(npm -v)
-print_ok "Node $NODE_VER / npm $NPM_VER"
+prClean install frontend deps and build
+cd "$FRONTEND_DIR"
+echo "  Cleaning old frontend build..."
+rm -rf node_modules dist package-lock.json 2>/dev/null || true
 
 # Install frontend deps and build
 cd "$FRONTEND_DIR"
