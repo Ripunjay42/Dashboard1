@@ -198,13 +198,13 @@ fi
 
 NODE_VER=$(node -v)
 NPM_VER=$(npm -v)
-prClean install frontend deps and build
+print_ok "Node $NODE_VER / npm $NPM_VER"
+
+# Install frontend deps and build
 cd "$FRONTEND_DIR"
 echo "  Cleaning old frontend build..."
 rm -rf node_modules dist package-lock.json 2>/dev/null || true
 
-# Install frontend deps and build
-cd "$FRONTEND_DIR"
 echo "  Installing frontend dependencies..."
 npm install --silent 2>&1 | tail -1
 
