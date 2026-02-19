@@ -56,7 +56,10 @@ sudo apt-get install -y -qq \
     v4l-utils \
     curl wget git \
     libopenblas-dev libjpeg-dev libpng-dev \
-    nginx 2>/dev/null || true
+    nginx \
+    libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
+    libatspi2.0-0 libdrm2 libgbm1 libasound2 \
+    2>/dev/null || true
 
 print_ok "System packages installed"
 
@@ -198,8 +201,8 @@ print(f'  Flask {flask.__version__}')
 
 print_ok "Backend dependencies installed"
 
-# ─── Step 6: Node.js + Frontend build ────────────────────────
-print_step "Step 6/8 · Setting up Node.js & building frontend"
+# ─── Step 6: Node.js + Frontend build + Electron ─────────────
+print_step "Step 6/8 · Setting up Node.js, Electron & building frontend"
 
 # Install Node.js 20 LTS if not present
 if ! command -v node &>/dev/null || [ "$(node -v | cut -d. -f1 | tr -d 'v')" -lt 18 ]; then
@@ -217,13 +220,21 @@ cd "$FRONTEND_DIR"
 echo "  Cleaning old frontend build..."
 rm -rf node_modules dist package-lock.json 2>/dev/null || true
 
-echo "  Installing frontend dependencies..."
-npm install --silent 2>&1 | tail -1
+echo "  Installing frontend dependencies (includes Electron)..."
+npm install --silent 2>&1 | tail -5
+
+# Verify Electron installed
+if npx electron --version >/dev/null 2>&1; then
+    ELECTRON_VER=$(npx electron --version 2>/dev/null)
+    print_ok "Electron $ELECTRON_VER installed"
+else
+    print_warn "Electron binary not found — will fall back to browser mode"
+fi
 
 echo "  Building production frontend..."
 npm run build
 
-print_ok "Frontend built → $FRONTEND_DIR/dist/"
+print_ok "Frontend built → $FRONTEND_DIR/dist/ (Electron-ready)"
 
 # ─── Step 7: Configure vite for backend proxy ────────────────
 print_step "Step 7/8 · Configuring frontend API proxy"
@@ -295,6 +306,9 @@ echo "╠═══════════════════════�
 echo "║                                                       ║"
 echo "║  To start the dashboard:                              ║"
 echo "║    cd $(basename "$PROJECT_DIR") && ./start.sh        ║"
+echo "║                                                       ║"
+echo "║  On Jetson: Electron launches in GPU-accelerated      ║"
+echo "║             fullscreen kiosk mode automatically.      ║"
 echo "║                                                       ║"
 echo "║  To reconfigure cameras later:                        ║"
 echo "║    python scripts/scan_cameras.py                     ║"

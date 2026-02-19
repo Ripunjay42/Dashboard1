@@ -2,8 +2,8 @@
 #═══════════════════════════════════════════════════════════════
 #  START SCRIPT — Experience Centre Dashboard
 #═══════════════════════════════════════════════════════════════
-#  Starts Flask backend + Vite frontend dev server, then
-#  prints a clickable link to open in the browser.
+#  Starts Flask backend + Electron app (GPU-accelerated).
+#  On non-Jetson: falls back to Vite dev server in browser.
 #  Press Ctrl+C to stop everything.
 #═══════════════════════════════════════════════════════════════
 
@@ -22,10 +22,17 @@ NC='\033[0m'
 # PIDs to track for cleanup
 BACKEND_PID=""
 FRONTEND_PID=""
+ELECTRON_PID=""
 
 cleanup() {
     echo ""
     echo -e "${YELLOW}  Shutting down...${NC}"
+    
+    if [ -n "$ELECTRON_PID" ] && kill -0 "$ELECTRON_PID" 2>/dev/null; then
+        kill "$ELECTRON_PID" 2>/dev/null
+        wait "$ELECTRON_PID" 2>/dev/null
+        echo -e "${GREEN}  [OK] Electron stopped${NC}"
+    fi
     
     if [ -n "$FRONTEND_PID" ] && kill -0 "$FRONTEND_PID" 2>/dev/null; then
         kill "$FRONTEND_PID" 2>/dev/null
@@ -56,6 +63,15 @@ echo "╔═══════════════════════�
 echo "║   Experience Centre Dashboard — Starting...           ║"
 echo "╚═══════════════════════════════════════════════════════╝"
 echo ""
+
+# Detect Jetson
+IS_JETSON=false
+if [ -f /etc/nv_tegra_release ]; then
+    IS_JETSON=true
+    echo -e "${GREEN}  Jetson detected — will use Electron (GPU-accelerated)${NC}"
+else
+    echo -e "${YELLOW}  Desktop detected — using Vite dev server (browser mode)${NC}"
+fi
 
 # Check venv exists
 if [ ! -d "$VENV_DIR" ]; then
@@ -91,7 +107,7 @@ sleep 1
 source "$VENV_DIR/bin/activate"
 
 # ─── Set Jetson performance mode ─────────────────────────────
-if [ -f /etc/nv_tegra_release ]; then
+if [ "$IS_JETSON" = true ]; then
     sudo nvpmodel -m 0 2>/dev/null || true
     sudo jetson_clocks 2>/dev/null || true
     echo -e "${GREEN}  [OK] Jetson MAXN performance mode set${NC}"
@@ -131,35 +147,80 @@ if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
     exit 1
 fi
 
-# ─── Start Frontend ──────────────────────────────────────────
-echo ""
-echo -e "${CYAN}  Starting Vite frontend dev server on port 5173...${NC}"
-
+# ─── Start Frontend (Electron on Jetson, Vite on Desktop) ────
 cd "$FRONTEND_DIR"
-npx vite --host 0.0.0.0 --port 5173 > /tmp/dashboard_frontend.log 2>&1 &
-FRONTEND_PID=$!
 
-# Wait for frontend to be ready
-echo -n "  Waiting for frontend"
-for i in $(seq 1 20); do
-    if curl -s http://127.0.0.1:5173/ >/dev/null 2>&1; then
-        echo ""
-        echo -e "${GREEN}  [OK] Frontend running (PID $FRONTEND_PID)${NC}"
-        break
-    fi
-    echo -n "."
-    sleep 1
-done
-
-if ! kill -0 "$FRONTEND_PID" 2>/dev/null; then
+if [ "$IS_JETSON" = true ]; then
+    # ── JETSON: Build + Launch Electron (GPU-accelerated kiosk) ──
     echo ""
-    echo -e "${RED}  [ERROR] Frontend failed to start! Check /tmp/dashboard_frontend.log${NC}"
-    tail -20 /tmp/dashboard_frontend.log
-    cleanup
-    exit 1
+    echo -e "${CYAN}  Building frontend for Electron...${NC}"
+    
+    # Build production bundle (fast, <10s)
+    npx vite build > /tmp/dashboard_build.log 2>&1
+    if [ $? -ne 0 ]; then
+        echo -e "${RED}  [ERROR] Frontend build failed! Check /tmp/dashboard_build.log${NC}"
+        tail -20 /tmp/dashboard_build.log
+        exit 1
+    fi
+    echo -e "${GREEN}  [OK] Frontend built${NC}"
+    
+    echo -e "${CYAN}  Launching Electron (GPU-accelerated)...${NC}"
+    
+    # Launch Electron with GPU flags for Jetson
+    npx electron . \
+        --enable-gpu-rasterization \
+        --ignore-gpu-blocklist \
+        --enable-zero-copy \
+        --disable-software-rasterizer \
+        --enable-accelerated-video-decode \
+        --disable-frame-rate-limit \
+        --disable-gpu-vsync \
+        > /tmp/dashboard_electron.log 2>&1 &
+    ELECTRON_PID=$!
+    
+    sleep 2
+    
+    if kill -0 "$ELECTRON_PID" 2>/dev/null; then
+        echo -e "${GREEN}  [OK] Electron running (PID $ELECTRON_PID) — GPU accelerated${NC}"
+    else
+        echo -e "${RED}  [ERROR] Electron failed to start! Check /tmp/dashboard_electron.log${NC}"
+        tail -20 /tmp/dashboard_electron.log
+        # Fall back to browser mode
+        echo -e "${YELLOW}  Falling back to browser mode...${NC}"
+        IS_JETSON=false
+    fi
 fi
 
-# ─── Open browser ────────────────────────────────────────────
+if [ "$IS_JETSON" = false ]; then
+    # ── DESKTOP: Vite dev server (browser mode) ──
+    echo ""
+    echo -e "${CYAN}  Starting Vite frontend dev server on port 5173...${NC}"
+    
+    npx vite --host 0.0.0.0 --port 5173 > /tmp/dashboard_frontend.log 2>&1 &
+    FRONTEND_PID=$!
+    
+    # Wait for frontend to be ready
+    echo -n "  Waiting for frontend"
+    for i in $(seq 1 20); do
+        if curl -s http://127.0.0.1:5173/ >/dev/null 2>&1; then
+            echo ""
+            echo -e "${GREEN}  [OK] Frontend running (PID $FRONTEND_PID)${NC}"
+            break
+        fi
+        echo -n "."
+        sleep 1
+    done
+    
+    if ! kill -0 "$FRONTEND_PID" 2>/dev/null; then
+        echo ""
+        echo -e "${RED}  [ERROR] Frontend failed to start! Check /tmp/dashboard_frontend.log${NC}"
+        tail -20 /tmp/dashboard_frontend.log
+        cleanup
+        exit 1
+    fi
+fi
+
+# ─── Dashboard info ──────────────────────────────────────────
 DASHBOARD_URL="http://${DEVICE_IP}:5173"
 
 echo ""
@@ -167,9 +228,16 @@ echo "╔═══════════════════════�
 echo "║              DASHBOARD IS RUNNING                     ║"
 echo "╠═══════════════════════════════════════════════════════╣"
 echo "║                                                       ║"
-echo -e "║  ${BOLD}Open in browser:${NC}                                    ║"
+
+if [ -n "$ELECTRON_PID" ] && kill -0 "$ELECTRON_PID" 2>/dev/null; then
+echo -e "║  ${BOLD}Mode: ELECTRON (GPU-accelerated)${NC}                    ║"
+echo -e "║  ${GREEN}  → Native window, fullscreen, 60 FPS${NC}              ║"
+else
+echo -e "║  ${BOLD}Mode: BROWSER (Vite dev server)${NC}                     ║"
 echo -e "║  ${CYAN}  → ${DASHBOARD_URL}${NC}"
 echo -e "║  ${CYAN}  → http://localhost:5173${NC}                           ║"
+fi
+
 echo "║                                                       ║"
 echo -e "║  Backend API:  ${CYAN}http://${DEVICE_IP}:5000${NC}"
 echo "║                                                       ║"
@@ -178,16 +246,18 @@ echo "║                                                       ║"
 echo "╚═══════════════════════════════════════════════════════╝"
 echo ""
 
-# Try to open browser on the Jetson desktop (if GUI is available)
-if command -v xdg-open &>/dev/null && [ -n "$DISPLAY" ]; then
-    xdg-open "$DASHBOARD_URL" 2>/dev/null &
-    echo -e "${GREEN}  [OK] Browser opened automatically${NC}"
-elif command -v chromium-browser &>/dev/null && [ -n "$DISPLAY" ]; then
-    chromium-browser "$DASHBOARD_URL" 2>/dev/null &
-    echo -e "${GREEN}  [OK] Chromium opened automatically${NC}"
-elif command -v firefox &>/dev/null && [ -n "$DISPLAY" ]; then
-    firefox "$DASHBOARD_URL" 2>/dev/null &
-    echo -e "${GREEN}  [OK] Firefox opened automatically${NC}"
+# Try to open browser if in browser mode (non-Jetson)
+if [ -z "$ELECTRON_PID" ] || ! kill -0 "$ELECTRON_PID" 2>/dev/null; then
+    if command -v xdg-open &>/dev/null && [ -n "$DISPLAY" ]; then
+        xdg-open "$DASHBOARD_URL" 2>/dev/null &
+        echo -e "${GREEN}  [OK] Browser opened automatically${NC}"
+    elif command -v chromium-browser &>/dev/null && [ -n "$DISPLAY" ]; then
+        chromium-browser "$DASHBOARD_URL" 2>/dev/null &
+        echo -e "${GREEN}  [OK] Chromium opened automatically${NC}"
+    elif command -v firefox &>/dev/null && [ -n "$DISPLAY" ]; then
+        firefox "$DASHBOARD_URL" 2>/dev/null &
+        echo -e "${GREEN}  [OK] Firefox opened automatically${NC}"
+    fi
 fi
 
 echo ""
@@ -198,5 +268,9 @@ echo ""
 tail -f /tmp/dashboard_backend.log &
 TAIL_PID=$!
 
-# Wait forever (until Ctrl+C)
-wait $BACKEND_PID 2>/dev/null
+# Wait for Electron or Backend to exit
+if [ -n "$ELECTRON_PID" ] && kill -0 "$ELECTRON_PID" 2>/dev/null; then
+    wait $ELECTRON_PID 2>/dev/null
+else
+    wait $BACKEND_PID 2>/dev/null
+fi
