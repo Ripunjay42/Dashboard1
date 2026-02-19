@@ -422,12 +422,14 @@ def get_camera_pipeline(camera_id=0):
     
     elif system == "Linux":
         print("🐧 Linux detected - Using V4L2 GStreamer")
+        # Optimized GStreamer pipeline for Jetson with higher FPS
         gst = (
-            f"v4l2src device=/dev/video{camera_id} ! "
-            "video/x-raw, width=640, height=480, framerate=30/1 ! "
+            f"v4l2src device=/dev/video{camera_id} io-mode=2 ! "
+            "video/x-raw, width=640, height=480, framerate=60/1 ! "
+            "videoscale ! video/x-raw, width=480, height=360 ! "
             "videoconvert ! "
             "video/x-raw, format=BGR ! "
-            "appsink drop=true max-buffers=2"
+            "appsink drop=true max-buffers=1 sync=false"
         )
         return [(gst, cv2.CAP_GSTREAMER), (camera_id, cv2.CAP_V4L2)]
     
@@ -479,9 +481,9 @@ class VideoStreamManager:
         # OPTIMIZED FOR JETSON: Balance quality and speed
         if hasattr(self.detector, 'is_jetson') and self.detector.is_jetson:
             if self.detector.device == 'cuda':
-                self.jpeg_quality = 60  # Good balance
+                self.jpeg_quality = 50  # Lower for faster encoding on Jetson
             else:
-                self.jpeg_quality = 55  # CPU: Slightly lower
+                self.jpeg_quality = 45  # CPU: Even lower for speed
         else:
             self.jpeg_quality = 70  # Higher for powerful machines
     
@@ -500,9 +502,9 @@ class VideoStreamManager:
             try:
                 print(f"   Attempt {idx+1}/{len(pipelines)}: {pipeline if isinstance(pipeline, str) else f'Camera {pipeline}'}")
                 
-                # Important: Add small delay between attempts on Jetson to prevent segfault
+                # Reduced delay for faster camera opening on Jetson
                 if idx > 0:
-                    time.sleep(0.3)
+                    time.sleep(0.1)  # Reduced from 0.3s for faster opening
                 
                 # Handle None backend (direct index)
                 if backend is None:
@@ -521,24 +523,29 @@ class VideoStreamManager:
                 if backend not in [cv2.CAP_GSTREAMER, None]:
                     try:
                         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # No buffering for low latency
-                        self.cap.set(cv2.CAP_PROP_FPS, 30)
+                        # Increase FPS to 60 for Jetson if supported
+                        if hasattr(self.detector, 'is_jetson') and self.detector.is_jetson:
+                            self.cap.set(cv2.CAP_PROP_FPS, 60)
+                        else:
+                            self.cap.set(cv2.CAP_PROP_FPS, 30)
                         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
                         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
                         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))  # MJPEG for fast capture
                     except:
                         pass  # Some properties may not be supported
-                    # Add small delay for camera to stabilize
-                    time.sleep(0.3)
+                    # Reduced stabilization delay for faster opening
+                    time.sleep(0.1)  # Reduced from 0.3s
                 
-                # Test read with retries
+                # Test read with fewer retries for faster opening
                 success = False
-                for attempt in range(5):
+                max_attempts = 3 if (hasattr(self.detector, 'is_jetson') and self.detector.is_jetson) else 5
+                for attempt in range(max_attempts):
                     ret, frame = self.cap.read()
                     if ret and frame is not None and frame.size > 0:
                         success = True
                         print(f"    Success on attempt {attempt + 1}")
                         break
-                    time.sleep(0.2)
+                    time.sleep(0.05)  # Reduced from 0.2s
                 
                 if success:
                     open_time = time.time() - start_time
@@ -658,9 +665,9 @@ class VideoStreamManager:
             else:
                 overlay_frame = frame
             
-            # Smart resize for Jetson - smaller but good quality
+            # Smart resize for Jetson - smaller for faster streaming
             if hasattr(self.detector, 'is_jetson') and self.detector.is_jetson:
-                overlay_frame = cv2.resize(overlay_frame, (480, 360), interpolation=cv2.INTER_AREA)
+                overlay_frame = cv2.resize(overlay_frame, (480, 360), interpolation=cv2.INTER_LINEAR)  # INTER_LINEAR faster than INTER_AREA
             
             # Fast JPEG encoding with optimization flag
             encode_param = [
@@ -1024,7 +1031,11 @@ class DualCameraManager:
                 if backend not in [cv2.CAP_GSTREAMER, None]:
                     try:
                         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                        cap.set(cv2.CAP_PROP_FPS, 30)
+                        # Increase FPS to 60 for Jetson if supported
+                        if is_jetson:
+                            cap.set(cv2.CAP_PROP_FPS, 60)
+                        else:
+                            cap.set(cv2.CAP_PROP_FPS, 30)
                         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
                         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
                         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))

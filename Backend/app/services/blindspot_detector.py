@@ -31,15 +31,15 @@ _detector_lock = threading.Lock()
 _IS_JETSON = os.path.exists('/etc/nv_tegra_release')
 
 if _IS_JETSON:
-    FRAME_W, FRAME_H = 400, 225  # Smaller resolution for Jetson (less memory, faster encoding)
+    FRAME_W, FRAME_H = 480, 270  # Increased from 400x225 for better quality while maintaining performance
     YOLO_INPUT_W, YOLO_INPUT_H = 256, 144  # Very small input for YOLO on Jetson
-    ENCODE_QUALITY = 50  # Lower quality = faster encoding on Jetson
-    AI_FRAME_SKIP = 4  # Process every 4th frame on Jetson (~7.5 FPS AI)
+    ENCODE_QUALITY = 45  # Lower quality = faster encoding on Jetson (reduced from 50)
+    AI_FRAME_SKIP = 3  # Process every 3rd frame on Jetson (~20 FPS AI at 60 FPS capture)
 else:
-    FRAME_W, FRAME_H = 480, 270  # Higher resolution for PC
+    FRAME_W, FRAME_H = 640, 360  # Higher resolution for PC
     YOLO_INPUT_W, YOLO_INPUT_H = 320, 180  # Standard input for YOLO
     ENCODE_QUALITY = 60  # Better quality for PC
-    AI_FRAME_SKIP = 3  # Process every 3rd frame on PC (~10 FPS AI)
+    AI_FRAME_SKIP = 2  # Process every 2nd frame on PC (~30 FPS AI)
 
 VEHICLE_CLASSES = [0, 1, 2, 3, 5, 7]  # car, truck, bus, motorbike
 DEPTH_SCALE = 38
@@ -538,7 +538,8 @@ class DualCameraManager:
                         else:
                             self.left_cap = cv2.VideoCapture(pipeline, backend_type)
                         if self.left_cap.isOpened():
-                            ret, frame = timeout_read(self.left_cap, timeout=3.0)
+                            # Reduced timeout for faster opening on Jetson
+                            ret, frame = timeout_read(self.left_cap, timeout=1.0)  # Reduced from 3.0s
                             if ret and frame is not None:
                                 print(f"   ✓ Left camera opened successfully")
                                 break
@@ -562,7 +563,8 @@ class DualCameraManager:
                         else:
                             self.right_cap = cv2.VideoCapture(pipeline, backend_type)
                         if self.right_cap.isOpened():
-                            ret, frame = timeout_read(self.right_cap, timeout=3.0)
+                            # Reduced timeout for faster opening on Jetson
+                            ret, frame = timeout_read(self.right_cap, timeout=1.0)  # Reduced from 3.0s
                             if ret and frame is not None:
                                 print(f"   ✓ Right camera opened successfully")
                                 break
@@ -587,7 +589,8 @@ class DualCameraManager:
                         else:
                             self.left_cap = cv2.VideoCapture(pipeline, backend_type)
                         if self.left_cap.isOpened():
-                            ret, frame = timeout_read(self.left_cap, timeout=3.0)
+                            # Reduced timeout for faster opening on Jetson
+                            ret, frame = timeout_read(self.left_cap, timeout=1.0)  # Reduced from 3.0s
                             if ret and frame is not None:
                                 print(f"   ✓ Left camera opened")
                                 break
@@ -604,7 +607,8 @@ class DualCameraManager:
                         else:
                             self.right_cap = cv2.VideoCapture(pipeline, backend_type)
                         if self.right_cap.isOpened():
-                            ret, frame = timeout_read(self.right_cap, timeout=3.0)
+                            # Reduced timeout for faster opening on Jetson
+                            ret, frame = timeout_read(self.right_cap, timeout=1.0)  # Reduced from 3.0s
                             if ret and frame is not None:
                                 print(f"   ✓ Right camera opened")
                                 break
@@ -623,7 +627,11 @@ class DualCameraManager:
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_W)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_H)
-                cap.set(cv2.CAP_PROP_FPS, 30)
+                # Increase FPS to 60 for Jetson for smoother video
+                if self.is_jetson:
+                    cap.set(cv2.CAP_PROP_FPS, 60)
+                else:
+                    cap.set(cv2.CAP_PROP_FPS, 30)
                 try:
                     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
                 except:

@@ -281,8 +281,8 @@ class DMSStreamManager:
         
         # Performance settings (JETSON OPTIMIZED)
         if self.is_jetson:
-            self.jpeg_quality = 50  # Lower quality for faster encoding
-            self.frame_size = (400, 300)  # Smaller for Jetson
+            self.jpeg_quality = 45  # Lower quality for faster encoding (reduced from 50)
+            self.frame_size = (480, 360)  # Slightly larger for better quality (from 400x300)
         else:
             self.jpeg_quality = 70
             self.frame_size = (640, 480)
@@ -303,8 +303,9 @@ class DMSStreamManager:
             try:
                 print(f"   Attempt {idx+1}: Camera {pipeline}")
                 
+                # Reduced delay for faster camera opening
                 if idx > 0:
-                    time.sleep(0.3)
+                    time.sleep(0.1)  # Reduced from 0.3s
                 
                 if backend is None:
                     self.cap = cv2.VideoCapture(pipeline)
@@ -318,20 +319,26 @@ class DMSStreamManager:
                 self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
                 self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                self.cap.set(cv2.CAP_PROP_FPS, 30)
+                # Increase FPS to 60 for Jetson for smoother video
+                if self.is_jetson:
+                    self.cap.set(cv2.CAP_PROP_FPS, 60)
+                else:
+                    self.cap.set(cv2.CAP_PROP_FPS, 30)
                 
                 try:
                     self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
                 except:
                     pass
                 
-                # Test read with timeout (prevents blocking if old cap still holds device)
-                for attempt in range(3):
-                    ret, frame = timeout_read(self.cap, timeout=3.0)
+                # Test read with reduced timeout for faster opening
+                max_attempts = 2 if self.is_jetson else 3
+                timeout_val = 1.0 if self.is_jetson else 3.0  # Reduced from 3.0s for Jetson
+                for attempt in range(max_attempts):
+                    ret, frame = timeout_read(self.cap, timeout=timeout_val)
                     if ret and frame is not None:
                         print(f"   ✓ Camera opened in {time.time() - start_time:.2f}s")
                         return True
-                    time.sleep(0.1)
+                    time.sleep(0.05)  # Reduced from 0.1s
                 
                 self.cap.release()
                 
