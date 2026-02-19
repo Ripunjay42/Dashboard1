@@ -400,35 +400,28 @@ class DMSStreamManager:
                     break
                 continue
             
-            # More frequent garbage collection to prevent memory buildup
+            # More frequent garbage collection to prevent memory buildup (every 20 seconds)
             current_time = time.time()
-            if current_time - last_gc > 10.0:
+            if current_time - last_gc > 20.0:  # Less frequent to avoid FPS stutters
                 gc.collect()
                 last_gc = current_time
                 print(f"🗑️ DMS: GC performed (frame {frame_counter})")
             
-            # Grab frames using local cap ref (safe if stop() releases camera)
+            # Grab frames using local cap ref - BUTTERY SMOOTH single read
             try:
-                cap.grab()  # Discard potentially stale frame
-                if self._stop_event.is_set():
-                    break
-                if not cap.grab():
+                ret, frame = cap.read()
+                if not ret or frame is None:
                     if self._stop_event.wait(timeout=0.001):
                         break
                     continue
-                ret, frame = cap.retrieve()
             except Exception:
                 break
-            if not ret or frame is None:
-                if self._stop_event.wait(timeout=0.001):
-                    break
-                continue
             
             frame_counter += 1
             
-            # Save raw frame for AI thread + get latest overlay
+            # Save raw frame for AI thread (NO COPY for speed) + get latest overlay
             with self.lock:
-                self.latest_frame = frame.copy()
+                self.latest_frame = frame  # Direct reference for speed
                 current_overlay = self.current_overlay
                 is_drowsy = self.drowsy_alert_active
                 is_yawning = self.yawn_alert_active
@@ -437,7 +430,6 @@ class DMSStreamManager:
             
             # Quick check for stop signal before heavy operations
             if self._stop_event.is_set():
-                del frame
                 break
             
             # Apply overlay from AI thread (if available)
@@ -449,29 +441,35 @@ class DMSStreamManager:
                 cv2.putText(display_frame, "Initializing DMS...", (20, 40), 
                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
             
-            # Resize for streaming
+            # Resize for streaming - INTER_NEAREST for maximum speed on Jetson
+            interpolation = cv2.INTER_NEAREST if self.is_jetson else cv2.INTER_AREA
             frame_resized = cv2.resize(display_frame, self.frame_size, 
-                                       interpolation=cv2.INTER_AREA)
+                                       interpolation=interpolation)
             
-            # Fast JPEG encoding
+            # Ultra-fast JPEG encoding
             encode_param = [
-                cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality,
-                cv2.IMWRITE_JPEG_OPTIMIZE, 1
+                cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality
             ]
             ret_enc, buffer = cv2.imencode('.jpg', frame_resized, encode_param)
             
             # Clean up frames immediately
-            del frame, display_frame, frame_resized
+            del display_frame, frame_resized
             
             if ret_enc:
                 frame_bytes = buffer.tobytes()
-                del buffer  # Free buffer immediately
                 
                 with self.lock:
                     # Delete old encoded frame before replacing
-                    if self.encoded_frame is not None:
-                        del self.encoded_frame
+                    old_frame = self.encoded_frame
                     self.encoded_frame = frame_bytes
+                
+                # Delete outside lock
+                if old_frame is not None:
+                    del old_frame
+                del buffer
+            
+            # Micro-sleep to prevent CPU thrashing
+            time.sleep(0.001)
         
         print("🛑 DMS video thread exiting")
     
@@ -494,13 +492,13 @@ class DMSStreamManager:
                     break
                 continue
                 
-            # Get latest frame copy (non-blocking)
+            # Get latest frame copy (video thread now uses direct reference)
             frame = None
             with self.lock:
                 if self.latest_frame is not None:
-                    # Resize frame for faster MediaPipe processing on Jetson
+                    # Resize and copy frame for faster MediaPipe processing on Jetson
                     if self.is_jetson:
-                        frame = cv2.resize(self.latest_frame, (320, 240), interpolation=cv2.INTER_LINEAR)
+                        frame = cv2.resize(self.latest_frame.copy(), (320, 240), interpolation=cv2.INTER_LINEAR)
                     else:
                         frame = self.latest_frame.copy()
             

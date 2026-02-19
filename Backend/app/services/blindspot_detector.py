@@ -734,9 +734,9 @@ class DualCameraManager:
             if self._stop_event.is_set():
                 break
             
-            # Periodic garbage collection
+            # Periodic garbage collection (less frequent to avoid FPS stutters)
             current_time = time.time()
-            if current_time - last_gc > 10.0:
+            if current_time - last_gc > 20.0:  # Reduced frequency
                 gc.collect()
                 last_gc = current_time
                 print(f"🗑️ Blindspot Left: GC performed (frame {frame_counter})")
@@ -769,38 +769,48 @@ class DualCameraManager:
             if frame_counter > 1000000:
                 frame_counter = 0
             
-            # Store frame for AI thread (minimal lock time)
+            # Store frame for AI thread (NO COPY for speed)
             with self.left_lock:
-                if self.left_latest_frame is not None:
-                    del self.left_latest_frame
-                self.left_latest_frame = frame.copy()
+                old_frame = self.left_latest_frame
+                self.left_latest_frame = frame  # Direct reference
                 danger = self.left_danger
+            
+            # Delete old frame outside lock
+            if old_frame is not None:
+                del old_frame
             
             # Quick check for stop signal before heavy operations
             if self._stop_event.is_set():
-                del frame
                 break
             
-            # Draw grid overlay
+            # Draw grid overlay (on original frame, no copy)
             color = (0, 0, 255) if danger else (0, 255, 0)
             self.detector.draw_side_mirror_grid(frame, color, is_left=True)
             
-            # Use module-level encoding settings for Jetson optimization
-            frame_resized = cv2.resize(frame, (FRAME_W, FRAME_H), interpolation=cv2.INTER_AREA)
-            ret_encode, buffer = cv2.imencode('.jpg', frame_resized, 
-                                              [cv2.IMWRITE_JPEG_QUALITY, ENCODE_QUALITY,
-                                               cv2.IMWRITE_JPEG_OPTIMIZE, 1])  # Fast encoding
+            # Use fastest interpolation for Jetson
+            interpolation = cv2.INTER_NEAREST if self.is_jetson else cv2.INTER_AREA
+            frame_resized = cv2.resize(frame, (FRAME_W, FRAME_H), interpolation=interpolation)
             
-            del frame, frame_resized  # Clean up immediately
+            # Ultra-fast JPEG encoding (no optimization flag)
+            ret_encode, buffer = cv2.imencode('.jpg', frame_resized, 
+                                              [cv2.IMWRITE_JPEG_QUALITY, ENCODE_QUALITY])
+            
+            del frame_resized  # Clean up immediately
             
             if ret_encode:
                 frame_bytes = buffer.tobytes()
-                del buffer  # Free buffer immediately
                 
                 with self.left_lock:
-                    if self.left_encoded is not None:
-                        del self.left_encoded
+                    old_encoded = self.left_encoded
                     self.left_encoded = frame_bytes
+                
+                # Delete outside lock
+                if old_encoded is not None:
+                    del old_encoded
+                del buffer
+            
+            # Micro-sleep to prevent CPU thrashing
+            time.sleep(0.001)
         
         print("🛑 Left video thread exiting")
     
@@ -820,9 +830,9 @@ class DualCameraManager:
             if self._stop_event.is_set():
                 break
             
-            # Periodic garbage collection
+            # Periodic garbage collection (less frequent to avoid FPS stutters)
             current_time = time.time()
-            if current_time - last_gc > 10.0:
+            if current_time - last_gc > 20.0:  # Reduced frequency
                 gc.collect()
                 last_gc = current_time
                 print(f"🗑️ Blindspot Right: GC performed (frame {frame_counter})")
@@ -855,38 +865,48 @@ class DualCameraManager:
             if frame_counter > 1000000:
                 frame_counter = 0
             
-            # Store frame for AI thread (minimal lock time)
+            # Store frame for AI thread (NO COPY for speed)
             with self.right_lock:
-                if self.right_latest_frame is not None:
-                    del self.right_latest_frame
-                self.right_latest_frame = frame.copy()
+                old_frame = self.right_latest_frame
+                self.right_latest_frame = frame  # Direct reference
                 danger = self.right_danger
+            
+            # Delete old frame outside lock
+            if old_frame is not None:
+                del old_frame
             
             # Quick check for stop signal before heavy operations
             if self._stop_event.is_set():
-                del frame
                 break
             
-            # Draw grid overlay
+            # Draw grid overlay (on original frame, no copy)
             color = (0, 0, 255) if danger else (0, 255, 0)
             self.detector.draw_side_mirror_grid(frame, color, is_left=False)
             
-            # Use module-level encoding settings for Jetson optimization
-            frame_resized = cv2.resize(frame, (FRAME_W, FRAME_H), interpolation=cv2.INTER_AREA)
-            ret_encode, buffer = cv2.imencode('.jpg', frame_resized, 
-                                              [cv2.IMWRITE_JPEG_QUALITY, ENCODE_QUALITY,
-                                               cv2.IMWRITE_JPEG_OPTIMIZE, 1])  # Fast encoding
+            # Use fastest interpolation for Jetson
+            interpolation = cv2.INTER_NEAREST if self.is_jetson else cv2.INTER_AREA
+            frame_resized = cv2.resize(frame, (FRAME_W, FRAME_H), interpolation=interpolation)
             
-            del frame, frame_resized  # Clean up immediately
+            # Ultra-fast JPEG encoding (no optimization flag)
+            ret_encode, buffer = cv2.imencode('.jpg', frame_resized, 
+                                              [cv2.IMWRITE_JPEG_QUALITY, ENCODE_QUALITY])
+            
+            del frame_resized  # Clean up immediately
             
             if ret_encode:
                 frame_bytes = buffer.tobytes()
-                del buffer  # Free buffer immediately
                 
                 with self.right_lock:
-                    if self.right_encoded is not None:
-                        del self.right_encoded
+                    old_encoded = self.right_encoded
                     self.right_encoded = frame_bytes
+                
+                # Delete outside lock
+                if old_encoded is not None:
+                    del old_encoded
+                del buffer
+            
+            # Micro-sleep to prevent CPU thrashing
+            time.sleep(0.001)
         
         print("🛑 Right video thread exiting")
     
@@ -929,13 +949,13 @@ class DualCameraManager:
             if frame_counter > 1000000:
                 frame_counter = 0
             
-            # Get latest frame
+            # Get latest frame (copy it since video thread uses direct reference now)
             with self.left_lock:
                 if self.left_latest_frame is None:
                     pass  # Will sleep below
                 else:
-                    # Process smaller frame for maximum speed (320x180 for CPU)
-                    frame_small = cv2.resize(self.left_latest_frame, (YOLO_INPUT_W, YOLO_INPUT_H), 
+                    # Copy and resize in one step for maximum speed
+                    frame_small = cv2.resize(self.left_latest_frame.copy(), (YOLO_INPUT_W, YOLO_INPUT_H), 
                                            interpolation=cv2.INTER_LINEAR)
             
             if self.left_latest_frame is None:
@@ -1010,13 +1030,13 @@ class DualCameraManager:
             if frame_counter > 1000000:
                 frame_counter = 0
             
-            # Get latest frame
+            # Get latest frame (copy it since video thread uses direct reference now)
             with self.right_lock:
                 if self.right_latest_frame is None:
                     pass  # Will sleep below
                 else:
-                    # Process smaller frame for maximum speed (320x180 for CPU)
-                    frame_small = cv2.resize(self.right_latest_frame, (YOLO_INPUT_W, YOLO_INPUT_H), 
+                    # Copy and resize in one step for maximum speed
+                    frame_small = cv2.resize(self.right_latest_frame.copy(), (YOLO_INPUT_W, YOLO_INPUT_H), 
                                            interpolation=cv2.INTER_LINEAR)
             
             if self.right_latest_frame is None:
