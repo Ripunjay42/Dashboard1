@@ -262,59 +262,18 @@ const Dashboard = ({ onSelectUseCase }) => {
   }, [useMqtt]);
 
   // Stop active feature before switching to a new one
-  const stopActiveFeature = async (currentFeature) => {
+  const stopActiveFeature = (currentFeature) => {
+    // Fire-and-forget stop request — backend /start handles cross-service cleanup
     const API_BASE = 'http://localhost:5000/api';
-    
-    try {
-      let response;
-      
-      // Use AbortController with timeout to prevent hanging on slow stop
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3000); // 3 second timeout
-      
-      try {
-        if (currentFeature === 'pothole') {
-          console.log('Stopping pothole detection...');
-          response = await fetch(`${API_BASE}/pothole/stop`, { 
-            method: 'POST',
-            signal: controller.signal
-          });
-        } else if (currentFeature === 'blindspot') {
-          console.log('Stopping blind spot detection...');
-          response = await fetch(`${API_BASE}/blindspot/stop`, { 
-            method: 'POST',
-            signal: controller.signal
-          });
-        } else if (currentFeature === 'dms') {
-          console.log('Stopping DMS detection...');
-          response = await fetch(`${API_BASE}/dms/stop`, { 
-            method: 'POST',
-            signal: controller.signal
-          });
-        }
-        clearTimeout(timeoutId);
-      } catch (abortError) {
-        console.log(`${currentFeature} stop request timed out or aborted`);
-        clearTimeout(timeoutId);
-      }
-      
-      // Wait for response to confirm stop is complete
-      if (response) {
-        try {
-          await response.json();
-        } catch (e) {
-          // Ignore JSON parse errors on aborted requests
-        }
-      }
-      
-      // Longer delay on Jetson to ensure camera is fully released
-      // This prevents "camera busy" errors when switching
-      await new Promise(resolve => setTimeout(resolve, 500));
-      console.log(`✓ ${currentFeature} stopped and camera released`);
-    } catch (error) {
-      console.error(`Error stopping ${currentFeature}:`, error);
-      // Even on error, wait a bit before trying to open new camera
-      await new Promise(resolve => setTimeout(resolve, 300));
+    const endpoints = {
+      pothole: `${API_BASE}/pothole/stop`,
+      blindspot: `${API_BASE}/blindspot/stop`,
+      dms: `${API_BASE}/dms/stop`,
+    };
+    const url = endpoints[currentFeature];
+    if (url) {
+      fetch(url, { method: 'POST' }).catch(() => {});
+      console.log(`⚡ Fire-and-forget stop: ${currentFeature}`);
     }
   };
 
@@ -339,11 +298,6 @@ const Dashboard = ({ onSelectUseCase }) => {
         const result = await response.json();
         console.log('✓ Cleanup result:', result);
       }
-      
-      // Additional delay for complete cleanup on Jetson
-      await new Promise(resolve => setTimeout(resolve, 500));
-      
-      console.log('✓ All cameras stopped and cleaned up');
     } catch (error) {
       console.error('Error during cleanup:', error);
       clearTimeout(timeoutId);
@@ -367,11 +321,10 @@ const Dashboard = ({ onSelectUseCase }) => {
       );
       
       await Promise.allSettled(stopPromises);
-      await new Promise(resolve => setTimeout(resolve, 500));
     }
   };
 
-  const handleFeatureClick = async (featureId) => {
+  const handleFeatureClick = (featureId) => {
     // Prevent rapid concurrent switching
     if (isSwitching) {
       console.log('⏳ Switch in progress, please wait...');
@@ -412,36 +365,24 @@ const Dashboard = ({ onSelectUseCase }) => {
     const currentFeature = activeFeature;
     setIsSwitching(true);
     
-    // IMPORTANT: Stop previous feature COMPLETELY before starting new one
-    // This prevents camera conflicts on Jetson
+    // ⚡ INSTANT SWITCH: No sequential stop→wait→start.
+    // The backend /start endpoint auto-nukes all other services (service registry).
+    // We just unmount old component and immediately mount new one.
     if (currentFeature) {
-      // Store current feature as previous - UI will keep showing it during transition
-      setPreviousFeature(currentFeature);
-      
-      // Set activeFeature to null to unmount the component
-      // This releases the browser's MJPEG connection
-      setActiveFeature(null);
-      
-      // Wait a frame for React to unmount the component
-      await new Promise(resolve => setTimeout(resolve, 50));
-      
-      // Now stop the backend service
-      await stopActiveFeature(currentFeature);
-      
-      // Additional delay to ensure camera is fully released
-      await new Promise(resolve => setTimeout(resolve, 200));
+      // Fire-and-forget stop (safety net — backend /start handles it anyway)
+      stopActiveFeature(currentFeature);
     }
     
-    // Now set new feature and allow new component to mount
+    // INSTANT: Mount new feature immediately — no waits
     setActiveFeature(featureId);
-    setPreviousFeature(null); // Clear previous - new feature is now showing
+    setPreviousFeature(null);
     
     if (onSelectUseCase) {
       onSelectUseCase(featureId);
     }
     
-    // Allow next switch after the new feature starts loading
-    setTimeout(() => setIsSwitching(false), 500);
+    // Allow next switch after brief debounce
+    setTimeout(() => setIsSwitching(false), 300);
   };
 
   return (

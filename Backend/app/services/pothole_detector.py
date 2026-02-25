@@ -794,7 +794,7 @@ class VideoStreamManager:
                     from app.services.camera_manager import emit_ws_event
                     emit_ws_event('pothole_status', {
                         'running': True, 'pothole_detected': True,
-                        'top_pothole_detected': True, 'bottom_pothole_detected': False
+                        'top_detected': True, 'bottom_detected': False
                     })
             else:
                 if detections_count >= self.min_detections_to_continue:
@@ -813,7 +813,7 @@ class VideoStreamManager:
                         from app.services.camera_manager import emit_ws_event
                         emit_ws_event('pothole_status', {
                             'running': True, 'pothole_detected': False,
-                            'top_pothole_detected': False, 'bottom_pothole_detected': False
+                            'top_detected': False, 'bottom_detected': False
                         })
             
             # Frame skipping is now handled at the start of the loop

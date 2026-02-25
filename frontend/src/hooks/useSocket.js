@@ -6,8 +6,14 @@ const SOCKET_URL = 'http://localhost:5000';
 // Singleton socket instance shared across all components
 let _socket = null;
 let _refCount = 0;
+let _disconnectTimer = null;
 
 function getSocket() {
+  // Cancel any pending delayed disconnect — socket stays alive during fast switches
+  if (_disconnectTimer) {
+    clearTimeout(_disconnectTimer);
+    _disconnectTimer = null;
+  }
   if (!_socket) {
     _socket = io(SOCKET_URL, {
       transports: ['websocket'],
@@ -24,10 +30,19 @@ function getSocket() {
 
 function releaseSocket() {
   _refCount--;
-  if (_refCount <= 0 && _socket) {
-    _socket.disconnect();
-    _socket = null;
+  if (_refCount <= 0) {
     _refCount = 0;
+    // Delay disconnect by 2s so fast feature switches reuse the same socket
+    // instead of disconnect → reconnect (which adds ~500ms latency)
+    if (!_disconnectTimer) {
+      _disconnectTimer = setTimeout(() => {
+        _disconnectTimer = null;
+        if (_refCount <= 0 && _socket) {
+          _socket.disconnect();
+          _socket = null;
+        }
+      }, 2000);
+    }
   }
 }
 

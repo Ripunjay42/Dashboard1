@@ -14,9 +14,12 @@ def force_cleanup():
     
     try:
         # Import camera manager for emergency cleanup
-        from app.services.camera_manager import cleanup_all_cameras
+        from app.services.camera_manager import cleanup_all_cameras, nuke_all_services
         
-        # Import controllers directly
+        # ⚡ Nuke all services via registry (fastest path)
+        nuke_all_services()
+        
+        # Import controllers directly to clear their globals
         from app.controllers import pothole_controller
         from app.controllers import blindspot_controller
         from app.controllers import dms_controller

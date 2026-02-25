@@ -11,6 +11,22 @@ _operation_lock = threading.Lock()  # Prevent concurrent start/stop operations
 _generation_id = 0  # Incremented on each start - stale MJPEG generators exit when this changes
 
 
+def _clear_other_controllers():
+    """Clear other controllers' global managers to prevent stale references after nuke."""
+    try:
+        from app.controllers import blindspot_controller
+        if blindspot_controller.camera_manager is not None:
+            blindspot_controller.camera_manager = None
+    except Exception:
+        pass
+    try:
+        from app.controllers import dms_controller
+        if dms_controller.dms_manager is not None:
+            dms_controller.dms_manager = None
+    except Exception:
+        pass
+
+
 def initialize_cameras(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
     """Initialize the dual camera manager with optional single camera mode"""
     global camera_manager
@@ -39,10 +55,14 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
             print(f"   Loading pothole detection model...")
             get_global_detector(model_path)
         
-        # === SELF-HEALING START (like browser refresh) ===
-        # After long sessions, stop() can BLOCK (thread joins, V4L2 stuck, etc).
-        # Use non-blocking nuke instead: signal threads, force-release cameras,
-        # release lock. Then wait briefly for V4L2 to settle.
+        # ⚡ FAST SWITCH: Nuke ALL other services (blindspot, dms) so camera lock is free
+        from app.services.camera_manager import nuke_all_services, register_active_service, unregister_service
+        nuke_all_services(except_service='pothole')
+        
+        # Also clear other controllers' globals to prevent stale references
+        _clear_other_controllers()
+        
+        # === SELF-HEALING: Nuke our own previous session ===
         if camera_manager is not None:
             print("🔄 Self-healing: Nuking previous pothole session...")
             _generation_id += 1  # Kill lingering MJPEG generators immediately
@@ -55,8 +75,10 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
             force_nuke_manager(video_manager, 'pothole')
             video_manager = None
         
-        # V4L2 settle time — give kernel time to release device after cap.release()
-        time.sleep(0.3)
+        unregister_service('pothole')
+        
+        # V4L2 settle time — reduced for fast switching (kernel needs brief pause)
+        time.sleep(0.1)
         
         manager = initialize_cameras(top_cam_id, bottom_cam_id, camera_mode)
         
@@ -89,15 +111,18 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
         
         if start_result[0]:
             _generation_id += 1  # Invalidate stale MJPEG generators
+            register_active_service('pothole', camera_manager)
             print(f"✓ Pothole detection started in {camera_mode} mode")
             return {'status': 'success', 'message': f'Detection started in {camera_mode} mode'}
         else:
             camera_manager = None
+            unregister_service('pothole')
             print("❌ Failed to start stream")
             return {'status': 'error', 'message': 'Failed to start stream'}, 500
     except Exception as e:
         print(f"❌ Error in start_detection: {e}")
         camera_manager = None
+        unregister_service('pothole')
         return {'status': 'error', 'message': str(e)}, 500
     finally:
         _operation_lock.release()
@@ -108,11 +133,15 @@ def stop_detection():
     global camera_manager, video_manager, _generation_id
     import gc
     import torch
+    from app.services.camera_manager import unregister_service
     
     # Kill MJPEG generators immediately so Flask threads free up
     _generation_id += 1
     
     print("🛑 Stopping pothole detection...")
+    
+    # Unregister from service registry immediately
+    unregister_service('pothole')
     
     # Prevent concurrent start/stop operations with timeout
     if not _operation_lock.acquire(blocking=True, timeout=5.0):

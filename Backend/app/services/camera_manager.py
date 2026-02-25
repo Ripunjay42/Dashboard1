@@ -441,6 +441,51 @@ def force_nuke_manager(manager, service_name):
     print(f"💥 Nuked {service_name} manager (non-blocking)")
 
 
+# ═══════════════════════════════════════════════════════════════
+# Active Service Registry — enables cross-service instant switching
+# ═══════════════════════════════════════════════════════════════
+_service_registry = {}   # {'pothole': manager, 'blindspot': manager, 'dms': manager}
+_registry_lock = threading.Lock()
+
+
+def register_active_service(service_name, manager):
+    """Register a running manager so other services can nuke it during fast switch."""
+    with _registry_lock:
+        _service_registry[service_name] = manager
+
+
+def unregister_service(service_name):
+    """Unregister a stopped service from the registry."""
+    with _registry_lock:
+        _service_registry.pop(service_name, None)
+
+
+def nuke_all_services(except_service=None):
+    """
+    NON-BLOCKING nuke of ALL registered services except the requesting one.
+    This is the core of fast camera switching:
+      1. Signals all other managers' threads to stop
+      2. Force-releases their cameras in daemon threads
+      3. Releases the global camera lock if held by another service
+    
+    Called by each controller's start_detection() BEFORE acquiring camera lock.
+    """
+    with _registry_lock:
+        to_nuke = [(n, m) for n, m in _service_registry.items()
+                    if n != except_service and m is not None]
+    
+    for name, mgr in to_nuke:
+        force_nuke_manager(mgr, name)
+    
+    # Clear nuked entries
+    with _registry_lock:
+        for name, _ in to_nuke:
+            _service_registry[name] = None
+    
+    if to_nuke:
+        print(f"⚡ Fast-switch: nuked {[n for n, _ in to_nuke]} for {except_service}")
+
+
 def cleanup_all_cameras():
     """
     Emergency cleanup - release all camera resources.

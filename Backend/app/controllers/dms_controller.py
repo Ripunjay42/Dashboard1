@@ -8,6 +8,24 @@ _operation_lock = threading.Lock()  # Prevent concurrent start/stop operations
 _generation_id = 0  # Incremented on each start - stale MJPEG generators exit when this changes
 
 
+def _clear_other_controllers():
+    """Clear other controllers' global managers to prevent stale references after nuke."""
+    try:
+        from app.controllers import pothole_controller
+        if pothole_controller.camera_manager is not None:
+            pothole_controller.camera_manager = None
+        if pothole_controller.video_manager is not None:
+            pothole_controller.video_manager = None
+    except Exception:
+        pass
+    try:
+        from app.controllers import blindspot_controller
+        if blindspot_controller.camera_manager is not None:
+            blindspot_controller.camera_manager = None
+    except Exception:
+        pass
+
+
 def initialize_stream(camera_id):
     """Initialize the DMS stream manager"""
     global dms_manager
@@ -26,29 +44,41 @@ def start_detection(camera_id):
     
     try:
         import time
+        from app.services.camera_manager import nuke_all_services, register_active_service, unregister_service
         
-        # === SELF-HEALING START (like browser refresh) ===
-        # Non-blocking nuke: signal threads, force-release cameras, release lock.
+        # ⚡ FAST SWITCH: Nuke ALL other services (pothole, blindspot) so camera lock is free
+        nuke_all_services(except_service='dms')
+        
+        # Also clear other controllers' globals to prevent stale references
+        _clear_other_controllers()
+        
+        # === SELF-HEALING: Nuke our own previous session ===
         if dms_manager is not None:
             print("🔄 Self-healing: Nuking previous DMS session...")
             _generation_id += 1  # Kill lingering MJPEG generators immediately
             from app.services.camera_manager import force_nuke_manager
             force_nuke_manager(dms_manager, 'dms')
             dms_manager = None
-            # V4L2 settle time
-            time.sleep(0.3)
             print("✓ Previous DMS session nuked")
+        
+        unregister_service('dms')
+        
+        # V4L2 settle time — reduced for fast switching
+        time.sleep(0.1)
         
         manager = initialize_stream(camera_id)
         
         if manager.start():
             _generation_id += 1  # Invalidate stale MJPEG generators
+            register_active_service('dms', dms_manager)
             return {'status': 'success', 'message': 'DMS detection started'}
         else:
             dms_manager = None
+            unregister_service('dms')
             return {'status': 'error', 'message': 'Failed to open camera'}, 500
     except Exception as e:
         dms_manager = None
+        unregister_service('dms')
         return {'status': 'error', 'message': str(e)}, 500
     finally:
         _operation_lock.release()
@@ -59,9 +89,13 @@ def stop_detection():
     global dms_manager, _generation_id
     import gc
     import torch
+    from app.services.camera_manager import unregister_service
     
     # Kill MJPEG generators immediately so Flask threads free up
     _generation_id += 1
+    
+    # Unregister from service registry immediately
+    unregister_service('dms')
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
