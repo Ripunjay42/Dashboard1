@@ -213,19 +213,18 @@ def get_global_detector():
 
 
 def get_camera_pipeline(camera_id=0):
-    """Get optimized camera pipeline based on platform"""
+    """Get optimized camera pipeline based on platform — GStreamer first on Jetson"""
     system = platform.system()
     
     # Detect if running on Jetson device
     is_jetson = os.path.exists('/etc/nv_tegra_release')
     
     if is_jetson:
-        print("📹 Jetson detected - Using V4L2 backend for DMS")
-        return [
-            (camera_id, cv2.CAP_V4L2),
-            (camera_id, cv2.CAP_ANY),
-            (camera_id, None)
-        ]
+        from app.services.camera_manager import get_jetson_camera_pipelines
+        print("📹 Jetson detected - Using GStreamer→V4L2 pipeline for DMS")
+        return get_jetson_camera_pipelines(
+            camera_id, width=640, height=480, fps=60
+        )
     elif system == "Linux":
         return [(camera_id, cv2.CAP_V4L2), (camera_id, cv2.CAP_ANY)]
     else:
@@ -247,6 +246,7 @@ class DMSStreamManager:
         self.detector = get_global_detector()
         self.camera_id = camera_id
         self.cap = None
+        self.threaded_cam = None
         self.is_running = False
         self.lock = threading.Lock()
         self._stop_event = threading.Event()  # More reliable stop signal
@@ -332,13 +332,16 @@ class DMSStreamManager:
                 
                 # Test read with reduced timeout for faster opening
                 max_attempts = 2 if self.is_jetson else 3
-                timeout_val = 1.0 if self.is_jetson else 3.0  # Reduced from 3.0s for Jetson
+                timeout_val = 1.0 if self.is_jetson else 3.0
                 for attempt in range(max_attempts):
                     ret, frame = timeout_read(self.cap, timeout=timeout_val)
                     if ret and frame is not None:
-                        print(f"   ✓ Camera opened in {time.time() - start_time:.2f}s")
+                        # Wrap in ThreadedCamera
+                        from app.services.camera_manager import ThreadedCamera
+                        self.threaded_cam = ThreadedCamera(self.cap)
+                        print(f"   ✓ Camera opened in {time.time() - start_time:.2f}s (ThreadedCamera active)")
                         return True
-                    time.sleep(0.05)  # Reduced from 0.1s
+                    time.sleep(0.05)
                 
                 self.cap.release()
                 
@@ -386,90 +389,90 @@ class DMSStreamManager:
     
     def _video_stream_loop(self):
         """
-        THREAD 1: FAST Video Streaming - SMOOTH LAG-FREE
-        Only captures, applies overlay, and encodes. NO AI processing here.
+        THREAD 1: FAST Video Streaming — ThreadedCamera + SocketIO
         """
         frame_counter = 0
         last_gc = time.time()
+        last_frame_id = 0
+        last_ws_emit = 0
+        ws_emit_interval = 0.040 if self.is_jetson else 0.030
         
         while self.is_running and not self._stop_event.is_set():
-            # Local reference - safe even if stop() sets self.cap = None
-            cap = self.cap
-            if not cap or not cap.isOpened():
+            tcam = self.threaded_cam
+            if tcam is None or not tcam.isOpened():
                 if self._stop_event.wait(timeout=0.01):
                     break
                 continue
             
-            # More frequent garbage collection to prevent memory buildup (every 20 seconds)
+            # Periodic garbage collection
             current_time = time.time()
-            if current_time - last_gc > 20.0:  # Less frequent to avoid FPS stutters
+            if current_time - last_gc > 20.0:
                 gc.collect()
                 last_gc = current_time
-                print(f"🗑️ DMS: GC performed (frame {frame_counter})")
             
-            # Grab frames using local cap ref - BUTTERY SMOOTH single read
-            try:
-                ret, frame = cap.read()
-                if not ret or frame is None:
-                    if self._stop_event.wait(timeout=0.001):
-                        break
-                    continue
-            except Exception:
-                break
+            # Read latest frame from ThreadedCamera
+            current_fid = tcam.frame_id
+            if current_fid == last_frame_id:
+                if self._stop_event.wait(timeout=0.002):
+                    break
+                continue
+            last_frame_id = current_fid
             
+            ret, frame = tcam.read()
+            if not ret or frame is None:
+                if self._stop_event.wait(timeout=0.001):
+                    break
+                continue
+            
+            frame = frame.copy()
             frame_counter += 1
             
-            # Save raw frame for AI thread (NO COPY for speed) + get latest overlay
+            # Save raw frame for AI thread + get latest overlay
             with self.lock:
-                self.latest_frame = frame  # Direct reference for speed
+                self.latest_frame = frame
                 current_overlay = self.current_overlay
                 is_drowsy = self.drowsy_alert_active
                 is_yawning = self.yawn_alert_active
                 ear = self.ear_value
                 yawn = self.yawn_value
             
-            # Quick check for stop signal before heavy operations
             if self._stop_event.is_set():
                 break
             
-            # Apply overlay from AI thread (if available)
+            # Apply overlay from AI thread
             if current_overlay is not None:
                 display_frame = current_overlay.copy()
             else:
                 display_frame = frame.copy()
-                # Add "Initializing..." text if no overlay yet
                 cv2.putText(display_frame, "Initializing DMS...", (20, 40), 
                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
             
-            # Resize for streaming - INTER_NEAREST for maximum speed on Jetson
             interpolation = cv2.INTER_NEAREST if self.is_jetson else cv2.INTER_AREA
             frame_resized = cv2.resize(display_frame, self.frame_size, 
                                        interpolation=interpolation)
             
-            # Ultra-fast JPEG encoding
             encode_param = [
                 cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality
             ]
             ret_enc, buffer = cv2.imencode('.jpg', frame_resized, encode_param)
-            
-            # Clean up frames immediately
             del display_frame, frame_resized
             
             if ret_enc:
                 frame_bytes = buffer.tobytes()
                 
                 with self.lock:
-                    # Delete old encoded frame before replacing
                     old_frame = self.encoded_frame
                     self.encoded_frame = frame_bytes
-                
-                # Delete outside lock
                 if old_frame is not None:
                     del old_frame
                 del buffer
-            
-            # Micro-sleep to prevent CPU thrashing
-            time.sleep(0.001)
+                
+                # Push frame via SocketIO (rate-limited)
+                now = time.time()
+                if now - last_ws_emit >= ws_emit_interval:
+                    from app.services.camera_manager import emit_ws_event
+                    emit_ws_event('dms_frame', frame_bytes)
+                    last_ws_emit = now
         
         print("🛑 DMS video thread exiting")
     
@@ -536,13 +539,23 @@ class DMSStreamManager:
             
             # Update shared state with lock
             with self.lock:
+                old_drowsy = self.is_drowsy
+                old_yawning = self.is_yawning
                 self.current_overlay = processed_frame
                 self.is_drowsy = self.drowsy_alert_active
                 self.is_yawning = self.yawn_alert_active
                 self.ear_value = ear
                 self.yawn_value = yawn
             
-            # Frame skipping is now handled at the start of the loop
+            # Emit status via SocketIO on change
+            if self.drowsy_alert_active != old_drowsy or self.yawn_alert_active != old_yawning:
+                from app.services.camera_manager import emit_ws_event
+                emit_ws_event('dms_status', {
+                    'is_drowsy': self.drowsy_alert_active,
+                    'is_yawning': self.yawn_alert_active,
+                    'ear_value': float(ear),
+                    'yawn_value': float(yawn)
+                })
         
         print("🛑 DMS AI thread exiting")
     
@@ -594,7 +607,11 @@ class DMSStreamManager:
                     remaining = max(0.05, deadline - time.time())
                     thread.join(timeout=remaining)
             
-            # PHASE 3: Release camera to unblock stuck threads
+            # PHASE 3: Release ThreadedCamera first, then raw cap
+            if self.threaded_cam is not None:
+                self.threaded_cam.release()
+                self.threaded_cam = None
+            
             if self.cap is not None:
                 force_release_camera(self.cap, "dms")
                 self.cap = None
@@ -642,4 +659,4 @@ class DMSStreamManager:
     
     def is_active(self):
         """Check if DMS is active"""
-        return self.is_running and self.cap is not None and self.cap.isOpened()
+        return self.is_running and self.threaded_cam is not None and self.threaded_cam.isOpened()

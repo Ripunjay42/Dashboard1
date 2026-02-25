@@ -359,6 +359,8 @@ class DualCameraManager:
         # Dual cameras (camera 0 for left, camera 1 for right)
         self.left_cap = None
         self.right_cap = None
+        self.left_threaded_cam = None
+        self.right_threaded_cam = None
         
         self.detector = None
         self.is_jetson = False  # Will be detected
@@ -404,14 +406,11 @@ class DualCameraManager:
                 return False
     
     def _get_jetson_camera_pipeline(self, camera_id=0):
-        """Get optimized camera pipeline for Jetson - V4L2 only (proven on Orin Nano USB cameras)"""
-        # V4L2 is proven to work. GStreamer pipelines fail on this build
-        # and each failed attempt costs ~0.3s. Keep it lean for fast switching.
-        return [
-            (camera_id, cv2.CAP_V4L2),    # V4L2 (proven on Orin Nano)
-            (camera_id, cv2.CAP_ANY),     # CAP_ANY backup
-            (camera_id, None)             # Direct index (last resort)
-        ]
+        """Get optimized camera pipeline for Jetson - GStreamer first, V4L2 fallback"""
+        from app.services.camera_manager import get_jetson_camera_pipelines
+        return get_jetson_camera_pipelines(
+            camera_id, width=FRAME_W, height=FRAME_H, fps=60
+        )
     
     def _detect_available_cameras(self):
         """Detect available cameras - Use requested camera IDs"""
@@ -622,6 +621,7 @@ class DualCameraManager:
             self.dual_camera_mode = True
         
         # Configure opened cameras with ANTI-LAG optimizations
+        from app.services.camera_manager import ThreadedCamera
         for cap in [self.left_cap, self.right_cap]:
             if cap and cap.isOpened():
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -636,6 +636,14 @@ class DualCameraManager:
                     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
                 except:
                     pass
+        
+        # Wrap opened cameras in ThreadedCamera for non-blocking reads
+        if self.left_cap and self.left_cap.isOpened():
+            self.left_threaded_cam = ThreadedCamera(self.left_cap)
+            print("   ✓ Left ThreadedCamera active")
+        if self.right_cap and self.right_cap.isOpened():
+            self.right_threaded_cam = ThreadedCamera(self.right_cap)
+            print("   ✓ Right ThreadedCamera active")
         
         # Verify required cameras are working
         if self.camera_mode == 'left':
@@ -719,14 +727,16 @@ class DualCameraManager:
         return True
     
     def _left_video_loop(self):
-        """Left camera video thread - SMOOTH LAG-FREE FOR JETSON"""
+        """Left camera video thread — ThreadedCamera + SocketIO"""
         frame_counter = 0
         last_gc = time.time()
+        last_frame_id = 0
+        last_ws_emit = 0
+        ws_emit_interval = 0.040 if self.is_jetson else 0.030
         
         while self.running and not self._stop_event.is_set():
-            # Local reference - safe even if stop() sets self.left_cap = None
-            cap = self.left_cap
-            if not cap or not cap.isOpened():
+            tcam = self.left_threaded_cam
+            if tcam is None or not tcam.isOpened():
                 if self._stop_event.wait(timeout=0.01):
                     break
                 continue
@@ -734,68 +744,52 @@ class DualCameraManager:
             if self._stop_event.is_set():
                 break
             
-            # Periodic garbage collection (less frequent to avoid FPS stutters)
+            # Periodic garbage collection
             current_time = time.time()
-            if current_time - last_gc > 20.0:  # Reduced frequency
+            if current_time - last_gc > 20.0:
                 gc.collect()
                 last_gc = current_time
-                print(f"🗑️ Blindspot Left: GC performed (frame {frame_counter})")
             
-            # Grab frames using local cap ref (safe if stop() releases camera mid-loop)
-            try:
-                cap.grab()  # Discard potentially stale frame
-                
-                # Quick stop check between grabs (prevents blocking on second grab)
-                if self._stop_event.is_set():
+            # Read latest frame from ThreadedCamera
+            current_fid = tcam.frame_id
+            if current_fid == last_frame_id:
+                if self._stop_event.wait(timeout=0.002):
                     break
-                
-                if not cap.grab():
-                    if self._stop_event.wait(timeout=0.001):
-                        break
-                    continue
-                
-                ret, frame = cap.retrieve()
-            except Exception:
-                # Camera was released by stop() - exit gracefully
-                break
+                continue
+            last_frame_id = current_fid
+            
+            ret, frame = tcam.read()
             if not ret or frame is None:
                 if self._stop_event.wait(timeout=0.001):
                     break
                 continue
             
+            frame = frame.copy()
             frame_counter += 1
-            
-            # Prevent counter overflow
             if frame_counter > 1000000:
                 frame_counter = 0
             
-            # Store frame for AI thread (NO COPY for speed)
+            # Store frame for AI thread
             with self.left_lock:
                 old_frame = self.left_latest_frame
-                self.left_latest_frame = frame  # Direct reference
+                self.left_latest_frame = frame
                 danger = self.left_danger
-            
-            # Delete old frame outside lock
             if old_frame is not None:
                 del old_frame
             
-            # Quick check for stop signal before heavy operations
             if self._stop_event.is_set():
                 break
             
-            # Draw grid overlay (on original frame, no copy)
+            # Draw grid overlay
             color = (0, 0, 255) if danger else (0, 255, 0)
             self.detector.draw_side_mirror_grid(frame, color, is_left=True)
             
-            # Use fastest interpolation for Jetson
             interpolation = cv2.INTER_NEAREST if self.is_jetson else cv2.INTER_AREA
             frame_resized = cv2.resize(frame, (FRAME_W, FRAME_H), interpolation=interpolation)
             
-            # Ultra-fast JPEG encoding (no optimization flag)
             ret_encode, buffer = cv2.imencode('.jpg', frame_resized, 
                                               [cv2.IMWRITE_JPEG_QUALITY, ENCODE_QUALITY])
-            
-            del frame_resized  # Clean up immediately
+            del frame_resized
             
             if ret_encode:
                 frame_bytes = buffer.tobytes()
@@ -803,26 +797,30 @@ class DualCameraManager:
                 with self.left_lock:
                     old_encoded = self.left_encoded
                     self.left_encoded = frame_bytes
-                
-                # Delete outside lock
                 if old_encoded is not None:
                     del old_encoded
                 del buffer
-            
-            # Micro-sleep to prevent CPU thrashing
-            time.sleep(0.001)
+                
+                # Push frame via SocketIO (rate-limited)
+                now = time.time()
+                if now - last_ws_emit >= ws_emit_interval:
+                    from app.services.camera_manager import emit_ws_event
+                    emit_ws_event('blindspot_left_frame', frame_bytes)
+                    last_ws_emit = now
         
         print("🛑 Left video thread exiting")
     
     def _right_video_loop(self):
-        """Right camera video thread - SMOOTH LAG-FREE FOR JETSON"""
+        """Right camera video thread — ThreadedCamera + SocketIO"""
         frame_counter = 0
         last_gc = time.time()
+        last_frame_id = 0
+        last_ws_emit = 0
+        ws_emit_interval = 0.040 if self.is_jetson else 0.030
         
         while self.running and not self._stop_event.is_set():
-            # Local reference - safe even if stop() sets self.right_cap = None
-            cap = self.right_cap
-            if not cap or not cap.isOpened():
+            tcam = self.right_threaded_cam
+            if tcam is None or not tcam.isOpened():
                 if self._stop_event.wait(timeout=0.01):
                     break
                 continue
@@ -830,68 +828,52 @@ class DualCameraManager:
             if self._stop_event.is_set():
                 break
             
-            # Periodic garbage collection (less frequent to avoid FPS stutters)
+            # Periodic garbage collection
             current_time = time.time()
-            if current_time - last_gc > 20.0:  # Reduced frequency
+            if current_time - last_gc > 20.0:
                 gc.collect()
                 last_gc = current_time
-                print(f"🗑️ Blindspot Right: GC performed (frame {frame_counter})")
             
-            # Grab frames using local cap ref (safe if stop() releases camera mid-loop)
-            try:
-                cap.grab()  # Discard potentially stale frame
-                
-                # Quick stop check between grabs (prevents blocking on second grab)
-                if self._stop_event.is_set():
+            # Read latest frame from ThreadedCamera
+            current_fid = tcam.frame_id
+            if current_fid == last_frame_id:
+                if self._stop_event.wait(timeout=0.002):
                     break
-                
-                if not cap.grab():
-                    if self._stop_event.wait(timeout=0.001):
-                        break
-                    continue
-                
-                ret, frame = cap.retrieve()
-            except Exception:
-                # Camera was released by stop() - exit gracefully
-                break
+                continue
+            last_frame_id = current_fid
+            
+            ret, frame = tcam.read()
             if not ret or frame is None:
                 if self._stop_event.wait(timeout=0.001):
                     break
                 continue
             
+            frame = frame.copy()
             frame_counter += 1
-            
-            # Prevent counter overflow
             if frame_counter > 1000000:
                 frame_counter = 0
             
-            # Store frame for AI thread (NO COPY for speed)
+            # Store frame for AI thread
             with self.right_lock:
                 old_frame = self.right_latest_frame
-                self.right_latest_frame = frame  # Direct reference
+                self.right_latest_frame = frame
                 danger = self.right_danger
-            
-            # Delete old frame outside lock
             if old_frame is not None:
                 del old_frame
             
-            # Quick check for stop signal before heavy operations
             if self._stop_event.is_set():
                 break
             
-            # Draw grid overlay (on original frame, no copy)
+            # Draw grid overlay
             color = (0, 0, 255) if danger else (0, 255, 0)
             self.detector.draw_side_mirror_grid(frame, color, is_left=False)
             
-            # Use fastest interpolation for Jetson
             interpolation = cv2.INTER_NEAREST if self.is_jetson else cv2.INTER_AREA
             frame_resized = cv2.resize(frame, (FRAME_W, FRAME_H), interpolation=interpolation)
             
-            # Ultra-fast JPEG encoding (no optimization flag)
             ret_encode, buffer = cv2.imencode('.jpg', frame_resized, 
                                               [cv2.IMWRITE_JPEG_QUALITY, ENCODE_QUALITY])
-            
-            del frame_resized  # Clean up immediately
+            del frame_resized
             
             if ret_encode:
                 frame_bytes = buffer.tobytes()
@@ -899,14 +881,16 @@ class DualCameraManager:
                 with self.right_lock:
                     old_encoded = self.right_encoded
                     self.right_encoded = frame_bytes
-                
-                # Delete outside lock
                 if old_encoded is not None:
                     del old_encoded
                 del buffer
-            
-            # Micro-sleep to prevent CPU thrashing
-            time.sleep(0.001)
+                
+                # Push frame via SocketIO (rate-limited)
+                now = time.time()
+                if now - last_ws_emit >= ws_emit_interval:
+                    from app.services.camera_manager import emit_ws_event
+                    emit_ws_event('blindspot_right_frame', frame_bytes)
+                    last_ws_emit = now
         
         print("🛑 Right video thread exiting")
     
@@ -978,7 +962,16 @@ class DualCameraManager:
                 
                 # Update danger status
                 with self.left_lock:
+                    old_danger = self.left_danger
                     self.left_danger = danger
+                
+                # Emit status via SocketIO on change
+                if danger != old_danger:
+                    from app.services.camera_manager import emit_ws_event
+                    emit_ws_event('blindspot_status', {
+                        'left_danger': danger,
+                        'right_danger': self.right_danger
+                    })
                     
             except Exception as e:
                 # Graceful error handling with memory cleanup
@@ -1059,7 +1052,16 @@ class DualCameraManager:
                 
                 # Update danger status
                 with self.right_lock:
+                    old_danger = self.right_danger
                     self.right_danger = danger
+                
+                # Emit status via SocketIO on change
+                if danger != old_danger:
+                    from app.services.camera_manager import emit_ws_event
+                    emit_ws_event('blindspot_status', {
+                        'left_danger': self.left_danger,
+                        'right_danger': danger
+                    })
                     
             except Exception as e:
                 # Graceful error handling with memory cleanup
@@ -1119,7 +1121,14 @@ class DualCameraManager:
                     remaining = max(0.05, deadline - time.time())
                     thread.join(timeout=remaining)
             
-            # PHASE 3: Release cameras NOW to unblock any threads stuck in cap.grab()
+            # PHASE 3: Release ThreadedCameras first, then raw caps
+            if self.left_threaded_cam is not None:
+                self.left_threaded_cam.release()
+                self.left_threaded_cam = None
+            if self.right_threaded_cam is not None:
+                self.right_threaded_cam.release()
+                self.right_threaded_cam = None
+            
             same_camera = (self.right_cap is not None and self.left_cap is not None 
                            and self.right_cap is self.left_cap)
             

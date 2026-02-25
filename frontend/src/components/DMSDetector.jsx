@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { TbArrowLeft } from 'react-icons/tb';
+import { useSocketFrame, useSocketStatus } from '../hooks/useSocket';
 
 const DMSDetector = ({ onBack }) => {
   const [isActive, setIsActive] = useState(false);
@@ -10,49 +11,22 @@ const DMSDetector = ({ onBack }) => {
   const [isYawning, setIsYawning] = useState(false);
   const [earValue, setEarValue] = useState(0);
   const [yawnValue, setYawnValue] = useState(0);
-  const statusIntervalRef = useRef(null);
   const imgRef = useRef(null);
-  const pollerRef = useRef(null);   // AbortController for polling loop
-  const blobUrlRef = useRef(null);  // Track blob URL for cleanup
   const API_URL = 'http://localhost:5000/api/dms';
   const hasStartedRef = useRef(false);
   const isMountedRef = useRef(true);
 
-  // ─── SNAPSHOT POLLING (sequential, not interval) ───
-  const startPolling = useCallback(() => {
-    const endpoint = `${API_URL}/frame`;
-    const abortController = new AbortController();
+  // ─── WebSocket frame stream ───
+  useSocketFrame('dms_frame', imgRef, isActive);
 
-    const pollLoop = async () => {
-      while (!abortController.signal.aborted && isMountedRef.current) {
-        try {
-          const res = await fetch(endpoint, { signal: abortController.signal });
-          if (abortController.signal.aborted) break;
-          if (!res.ok) {
-            await new Promise(r => setTimeout(r, 50));
-            continue;
-          }
-          const blob = await res.blob();
-          if (abortController.signal.aborted || !isMountedRef.current) break;
-          if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-          const url = URL.createObjectURL(blob);
-          blobUrlRef.current = url;
-          if (imgRef.current) imgRef.current.src = url;
-        } catch (err) {
-          if (abortController.signal.aborted) break;
-          await new Promise(r => setTimeout(r, 100));
-        }
-      }
-    };
-
-    pollLoop();
-    return abortController;
-  }, [API_URL]);
-
-  const stopPolling = useCallback(() => {
-    if (pollerRef.current) { pollerRef.current.abort(); pollerRef.current = null; }
-    if (blobUrlRef.current) { URL.revokeObjectURL(blobUrlRef.current); blobUrlRef.current = null; }
+  // ─── WebSocket status stream ───
+  const handleStatus = useCallback((data) => {
+    if (data.is_drowsy !== undefined) setIsDrowsy(data.is_drowsy);
+    if (data.is_yawning !== undefined) setIsYawning(data.is_yawning);
+    if (data.ear_value !== undefined) setEarValue(data.ear_value);
+    if (data.yawn_value !== undefined) setYawnValue(data.yawn_value);
   }, []);
+  useSocketStatus('dms_status', handleStatus, isActive);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -64,44 +38,9 @@ const DMSDetector = ({ onBack }) => {
     
     return () => {
       isMountedRef.current = false;
-      stopPolling();
-      
-      if (statusIntervalRef.current) {
-        clearInterval(statusIntervalRef.current);
-        statusIntervalRef.current = null;
-      }
-      
       fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
     };
   }, []);
-
-  useEffect(() => {
-    // Poll for DMS detection status when active
-    if (isActive) {
-      statusIntervalRef.current = setInterval(async () => {
-        try {
-          const response = await fetch(`${API_URL}/status`);
-          const data = await response.json();
-          setIsDrowsy(data.is_drowsy);
-          setIsYawning(data.is_yawning);
-          setEarValue(data.ear_value || 0);
-          setYawnValue(data.yawn_value || 0);
-        } catch (err) {
-          console.error('Status poll error:', err);
-        }
-      }, 300); // Poll every 300ms for responsive alerts
-    } else {
-      if (statusIntervalRef.current) {
-        clearInterval(statusIntervalRef.current);
-      }
-    }
-    
-    return () => {
-      if (statusIntervalRef.current) {
-        clearInterval(statusIntervalRef.current);
-      }
-    };
-  }, [isActive]);
 
   const startDetection = async () => {
     setLoading(true);
@@ -124,10 +63,6 @@ const DMSDetector = ({ onBack }) => {
       if (!isMountedRef.current) return;
       
       if (response.ok && data.status === 'success') {
-        // Start snapshot polling
-        stopPolling();
-        pollerRef.current = startPolling();
-        
         setIsActive(true);
         setLoading(false);
       } else {
@@ -142,8 +77,6 @@ const DMSDetector = ({ onBack }) => {
   };
 
   const stopDetection = async () => {
-    stopPolling();
-    
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);

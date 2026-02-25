@@ -240,6 +240,7 @@ fi
 
 echo "║                                                       ║"
 echo -e "║  Backend API:  ${CYAN}http://${DEVICE_IP}:5000${NC}"
+echo -e "║  WebSocket:    ${CYAN}ws://${DEVICE_IP}:5000/socket.io/${NC}"
 echo "║                                                       ║"
 echo -e "║  ${YELLOW}Press Ctrl+C to stop all services${NC}                  ║"
 echo "║                                                       ║"

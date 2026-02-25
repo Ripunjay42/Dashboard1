@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useSocketFrame, useSocketStatus } from '../hooks/useSocket';
 
 const BlindSpotDetector = ({ onBack }) => {
   const [isActive, setIsActive] = useState(false);
@@ -8,119 +9,39 @@ const BlindSpotDetector = ({ onBack }) => {
   const [leftDanger, setLeftDanger] = useState(false);
   const [rightDanger, setRightDanger] = useState(false);
   const [viewMode, setViewMode] = useState('left'); // 'left', 'right', or 'both'
-  const statusIntervalRef = useRef(null);
   const leftImgRef = useRef(null);
   const rightImgRef = useRef(null);
-  const leftPollerRef = useRef(null);  // AbortController for left polling loop
-  const rightPollerRef = useRef(null); // AbortController for right polling loop
-  const leftBlobUrlRef = useRef(null); // Track blob URL for cleanup
-  const rightBlobUrlRef = useRef(null);
   const API_URL = 'http://localhost:5000/api/blindspot';
   const hasStartedRef = useRef(false);
   const isMountedRef = useRef(true);
   const isSwitchingRef = useRef(false);
 
-  // ─── SNAPSHOT POLLING (sequential, not interval) ───
-  // Instead of MJPEG persistent streams, we poll individual JPEG frames.
-  // CRITICAL: We use a sequential loop (fetch → display → fetch next) instead
-  // of setInterval. This prevents request pileup on Jetson — if a frame takes
-  // 80ms to serve, we just get ~12fps instead of queuing 20 requests/sec.
-  const startPolling = useCallback((side) => {
-    const imgRef = side === 'left' ? leftImgRef : rightImgRef;
-    const blobUrlRef = side === 'left' ? leftBlobUrlRef : rightBlobUrlRef;
-    const endpoint = `${API_URL}/${side}_frame`;
-    const abortController = new AbortController();
+  // ─── WebSocket frame streams ───
+  const leftWsActive = isActive && (viewMode === 'left' || viewMode === 'both');
+  const rightWsActive = isActive && (viewMode === 'right' || viewMode === 'both');
+  useSocketFrame('blindspot_left_frame', leftImgRef, leftWsActive);
+  useSocketFrame('blindspot_right_frame', rightImgRef, rightWsActive);
 
-    const pollLoop = async () => {
-      while (!abortController.signal.aborted && isMountedRef.current) {
-        try {
-          const res = await fetch(endpoint, { signal: abortController.signal });
-          if (abortController.signal.aborted) break;
-          if (!res.ok) {
-            // 204 = no frame yet, wait a bit and retry
-            await new Promise(r => setTimeout(r, 50));
-            continue;
-          }
-          const blob = await res.blob();
-          if (abortController.signal.aborted || !isMountedRef.current) break;
-          // Revoke previous blob URL to prevent memory leak
-          if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-          const url = URL.createObjectURL(blob);
-          blobUrlRef.current = url;
-          if (imgRef.current) imgRef.current.src = url;
-        } catch (err) {
-          if (abortController.signal.aborted) break;
-          // Network error — wait briefly then retry
-          await new Promise(r => setTimeout(r, 100));
-        }
-      }
-    };
-
-    pollLoop(); // Fire and forget — runs until aborted
-    return abortController;
-  }, [API_URL]);
-
-  const stopPolling = useCallback(() => {
-    // Abort in-flight fetches instantly — no lingering connections
-    if (leftPollerRef.current) { leftPollerRef.current.abort(); leftPollerRef.current = null; }
-    if (rightPollerRef.current) { rightPollerRef.current.abort(); rightPollerRef.current = null; }
-    // Clean up blob URLs
-    if (leftBlobUrlRef.current) { URL.revokeObjectURL(leftBlobUrlRef.current); leftBlobUrlRef.current = null; }
-    if (rightBlobUrlRef.current) { URL.revokeObjectURL(rightBlobUrlRef.current); rightBlobUrlRef.current = null; }
+  // ─── WebSocket status stream ───
+  const handleStatus = useCallback((data) => {
+    if (data.left_danger !== undefined) setLeftDanger(data.left_danger);
+    if (data.right_danger !== undefined) setRightDanger(data.right_danger);
   }, []);
+  useSocketStatus('blindspot_status', handleStatus, isActive);
 
   useEffect(() => {
     isMountedRef.current = true;
     
-    // Start detection only once when component mounts
     if (!hasStartedRef.current) {
       hasStartedRef.current = true;
       startDetection();
     }
     
-    // Cleanup on unmount
     return () => {
       isMountedRef.current = false;
-      
-      // Stop all polling — no persistent connections to worry about
-      stopPolling();
-      
-      if (statusIntervalRef.current) {
-        clearInterval(statusIntervalRef.current);
-      }
-      
-      // Fire-and-forget stop
       fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
     };
   }, []);
-
-  useEffect(() => {
-    // Poll for blind spot detection status when active
-    if (isActive) {
-      statusIntervalRef.current = setInterval(async () => {
-        try {
-          const response = await fetch(`${API_URL}/status`);
-          const data = await response.json();
-          setLeftDanger(data.left_danger || false);
-          setRightDanger(data.right_danger || false);
-        } catch (err) {
-          console.error('Error fetching status:', err);
-        }
-      }, 500);
-    } else {
-      if (statusIntervalRef.current) {
-        clearInterval(statusIntervalRef.current);
-      }
-      setLeftDanger(false);
-      setRightDanger(false);
-    }
-    
-    return () => {
-      if (statusIntervalRef.current) {
-        clearInterval(statusIntervalRef.current);
-      }
-    };
-  }, [isActive]);
 
   const startDetection = async (cameraMode = 'left') => {
     setLoading(true);
@@ -145,16 +66,6 @@ const BlindSpotDetector = ({ onBack }) => {
       if (data.status === 'success') {
         if (!isMountedRef.current) return;
         
-        // Start snapshot polling for the active camera(s)
-        // No persistent connections — each poll is a short-lived fetch
-        stopPolling(); // Clear any old pollers
-        if (cameraMode === 'left' || cameraMode === 'both') {
-          leftPollerRef.current = startPolling('left');
-        }
-        if (cameraMode === 'right' || cameraMode === 'both') {
-          rightPollerRef.current = startPolling('right');
-        }
-        
         setIsActive(true);
         setLoading(false);
         setLoadingMessage('');
@@ -172,9 +83,6 @@ const BlindSpotDetector = ({ onBack }) => {
   };
 
   const stopDetection = async () => {
-    // Stop polling — instant, no connections to manage
-    stopPolling();
-    
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
@@ -193,25 +101,17 @@ const BlindSpotDetector = ({ onBack }) => {
     setRightDanger(false);
   };
 
-  // Handle view mode change — with snapshot polling this is TRIVIAL.
-  // No persistent MJPEG connections to kill. Just:
-  // 1. Stop the polling intervals (instant)
-  // 2. Call /start with new mode (backend self-heals)
-  // 3. Start new polling intervals
+  // Handle view mode change — WebSocket handles streaming automatically
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode) return;
     if (isSwitchingRef.current) return;
     isSwitchingRef.current = true;
     
     try {
-      // STEP 1: Stop polling — instant, zero cleanup needed
-      stopPolling();
       setViewMode(newMode);
       setLeftDanger(false);
       setRightDanger(false);
       
-      // STEP 2: Call start — backend self-heals (nukes old session, starts fresh)
-      // No need to wait for TCP connections to close — there are none!
       await startDetection(newMode);
     } finally {
       isSwitchingRef.current = false;

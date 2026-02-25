@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useSocketFrame, useSocketStatus } from '../hooks/useSocket';
 
 const PotholeDetector = ({ onBack }) => {
   const [isActive, setIsActive] = useState(false);
@@ -8,58 +9,25 @@ const PotholeDetector = ({ onBack }) => {
   const [topPotholeDetected, setTopPotholeDetected] = useState(false);
   const [bottomPotholeDetected, setBottomPotholeDetected] = useState(false);
   const [viewMode, setViewMode] = useState('top'); // 'top', 'bottom', or 'both'
-  const statusIntervalRef = useRef(null);
   const topImgRef = useRef(null);
   const bottomImgRef = useRef(null);
-  const topPollerRef = useRef(null);    // AbortController for top polling loop
-  const bottomPollerRef = useRef(null); // AbortController for bottom polling loop
-  const topBlobUrlRef = useRef(null);
-  const bottomBlobUrlRef = useRef(null);
   const API_URL = 'http://localhost:5000/api/pothole';
   const hasStartedRef = useRef(false);
   const isMountedRef = useRef(true);
   const isSwitchingRef = useRef(false);
 
-  // ─── SNAPSHOT POLLING (sequential, not interval) ───
-  // Sequential loop: fetch → display → fetch next. Prevents request pileup on Jetson.
-  const startPolling = useCallback((side) => {
-    const imgRef = side === 'top' ? topImgRef : bottomImgRef;
-    const blobUrlRef = side === 'top' ? topBlobUrlRef : bottomBlobUrlRef;
-    const endpoint = `${API_URL}/${side}_frame`;
-    const abortController = new AbortController();
+  // ─── WebSocket frame streams ───
+  const topWsActive = isActive && (viewMode === 'top' || viewMode === 'both');
+  const bottomWsActive = isActive && (viewMode === 'bottom' || viewMode === 'both');
+  useSocketFrame('pothole_top_frame', topImgRef, topWsActive);
+  useSocketFrame('pothole_bottom_frame', bottomImgRef, bottomWsActive);
 
-    const pollLoop = async () => {
-      while (!abortController.signal.aborted && isMountedRef.current) {
-        try {
-          const res = await fetch(endpoint, { signal: abortController.signal });
-          if (abortController.signal.aborted) break;
-          if (!res.ok) {
-            await new Promise(r => setTimeout(r, 50));
-            continue;
-          }
-          const blob = await res.blob();
-          if (abortController.signal.aborted || !isMountedRef.current) break;
-          if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-          const url = URL.createObjectURL(blob);
-          blobUrlRef.current = url;
-          if (imgRef.current) imgRef.current.src = url;
-        } catch (err) {
-          if (abortController.signal.aborted) break;
-          await new Promise(r => setTimeout(r, 100));
-        }
-      }
-    };
-
-    pollLoop();
-    return abortController;
-  }, [API_URL]);
-
-  const stopPolling = useCallback(() => {
-    if (topPollerRef.current) { topPollerRef.current.abort(); topPollerRef.current = null; }
-    if (bottomPollerRef.current) { bottomPollerRef.current.abort(); bottomPollerRef.current = null; }
-    if (topBlobUrlRef.current) { URL.revokeObjectURL(topBlobUrlRef.current); topBlobUrlRef.current = null; }
-    if (bottomBlobUrlRef.current) { URL.revokeObjectURL(bottomBlobUrlRef.current); bottomBlobUrlRef.current = null; }
+  // ─── WebSocket status stream ───
+  const handleStatus = useCallback((data) => {
+    if (data.top_detected !== undefined) setTopPotholeDetected(data.top_detected);
+    if (data.bottom_detected !== undefined) setBottomPotholeDetected(data.bottom_detected);
   }, []);
+  useSocketStatus('pothole_status', handleStatus, isActive);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -71,44 +39,9 @@ const PotholeDetector = ({ onBack }) => {
     
     return () => {
       isMountedRef.current = false;
-      stopPolling();
-      
-      if (statusIntervalRef.current) {
-        clearInterval(statusIntervalRef.current);
-        statusIntervalRef.current = null;
-      }
-      
       fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
     };
   }, []);
-
-  useEffect(() => {
-    // Poll for pothole detection status when active
-    if (isActive) {
-      statusIntervalRef.current = setInterval(async () => {
-        try {
-          const response = await fetch(`${API_URL}/status`);
-          const data = await response.json();
-          setTopPotholeDetected(data.top_pothole_detected || false);
-          setBottomPotholeDetected(data.bottom_pothole_detected || false);
-        } catch (err) {
-          console.error('Error checking status:', err);
-        }
-      }, 500);
-    } else {
-      if (statusIntervalRef.current) {
-        clearInterval(statusIntervalRef.current);
-      }
-      setTopPotholeDetected(false);
-      setBottomPotholeDetected(false);
-    }
-    
-    return () => {
-      if (statusIntervalRef.current) {
-        clearInterval(statusIntervalRef.current);
-      }
-    };
-  }, [isActive]);
 
   const startDetection = async (cameraMode = 'top') => {
     setLoading(true);
@@ -131,15 +64,6 @@ const PotholeDetector = ({ onBack }) => {
       if (!isMountedRef.current) return;
       
       if (data.status === 'success') {
-        // Start snapshot polling for active camera(s)
-        stopPolling();
-        if (cameraMode === 'top' || cameraMode === 'both') {
-          topPollerRef.current = startPolling('top');
-        }
-        if (cameraMode === 'bottom' || cameraMode === 'both') {
-          bottomPollerRef.current = startPolling('bottom');
-        }
-        
         setViewMode(cameraMode);
         setIsActive(true);
         setLoading(false);
@@ -158,8 +82,6 @@ const PotholeDetector = ({ onBack }) => {
   };
 
   const stopDetection = async () => {
-    stopPolling();
-    
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
@@ -176,15 +98,13 @@ const PotholeDetector = ({ onBack }) => {
     setBottomPotholeDetected(false);
   };
 
-  // Handle view mode change — with snapshot polling this is TRIVIAL.
-  // Stop intervals (instant), call /start, start new intervals.
+  // Handle view mode change — WebSocket handles streaming automatically
   const handleViewModeChange = async (newMode) => {
     if (newMode === viewMode || !isActive) return;
     if (isSwitchingRef.current) return;
     isSwitchingRef.current = true;
     
     try {
-      stopPolling();
       setTopPotholeDetected(false);
       setBottomPotholeDetected(false);
       

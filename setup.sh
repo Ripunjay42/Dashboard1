@@ -52,7 +52,7 @@ sudo apt-get install -y -qq \
     python3-pip \
     libopencv-dev libopencv-contrib-dev \
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-    gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
+    gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
     v4l-utils \
     curl wget git \
     libopenblas-dev libjpeg-dev libpng-dev \
@@ -200,6 +200,22 @@ print(f'  Flask {flask.__version__}')
 "
 
 print_ok "Backend dependencies installed"
+
+# Verify GStreamer support in OpenCV (needed for camera pipeline optimization)
+echo "  Verifying OpenCV GStreamer backend..."
+python -c "
+import cv2
+gst_ok = False
+try:
+    bi = cv2.getBuildInformation()
+    gst_ok = 'GStreamer' in bi and 'YES' in bi.split('GStreamer')[1].split('\n')[0]
+except:
+    pass
+if gst_ok:
+    print('  [OK] OpenCV built with GStreamer support')
+else:
+    print('  [!] OpenCV does NOT have GStreamer — will fall back to V4L2 (still works)')
+"
 
 # ─── Step 6: Node.js + Frontend build + Electron ─────────────
 print_step "Step 6/8 · Setting up Node.js, Electron & building frontend"

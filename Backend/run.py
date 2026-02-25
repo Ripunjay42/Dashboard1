@@ -1,9 +1,17 @@
-from app import create_app
+from app import create_app, socketio
 
 app = create_app()
 
 if __name__ == '__main__':
-    # Use threaded=True for better performance with multiple connections
-    # use_reloader=False prevents camera reinitialization on code changes
-    # For production, use gunicorn with: gunicorn -w 4 -k gevent run:app
-    app.run(debug=True, host='0.0.0.0', port=5000, threaded=True, use_reloader=False)
+    # Use SocketIO run for WebSocket support (real-time frame/status push).
+    # async_mode='threading' — compatible with existing threading.Thread workers.
+    # allow_unsafe_werkzeug=True required for Werkzeug dev server with SocketIO.
+    # For production: gunicorn -w 1 -k eventlet run:app
+    socketio.run(
+        app,
+        debug=True,
+        host='0.0.0.0',
+        port=5000,
+        use_reloader=False,
+        allow_unsafe_werkzeug=True
+    )

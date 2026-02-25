@@ -3,6 +3,11 @@ Global Camera Manager for Jetson
 ================================
 Ensures clean camera switching between different detection services.
 Prevents camera resource conflicts that cause freezing/lag on Jetson.
+
+OPTIMIZATIONS:
+  - GStreamer pipelines for hardware-accelerated USB camera capture on Jetson
+  - ThreadedCamera: dedicated frame grab thread → always-latest frame, zero stale reads
+  - SocketIO frame/status emission helpers for real-time WebSocket push
 """
 
 import threading
@@ -19,6 +24,209 @@ _lock_holder_lock = threading.Lock()  # Protect _active_service reads/writes
 
 # Detect Jetson
 IS_JETSON = os.path.exists('/etc/nv_tegra_release')
+
+# ─── WebSocket client tracking ───────────────────────────────
+_ws_client_count = 0
+_ws_client_lock = threading.Lock()
+
+
+def ws_client_connected():
+    """Call when a WebSocket client connects."""
+    global _ws_client_count
+    with _ws_client_lock:
+        _ws_client_count += 1
+
+
+def ws_client_disconnected():
+    """Call when a WebSocket client disconnects."""
+    global _ws_client_count
+    with _ws_client_lock:
+        _ws_client_count = max(0, _ws_client_count - 1)
+
+
+def has_ws_clients():
+    """Check if any WebSocket clients are connected."""
+    with _ws_client_lock:
+        return _ws_client_count > 0
+
+
+def emit_ws_event(event_name, data):
+    """Safely emit a SocketIO event. No-op if no clients connected or SocketIO not ready."""
+    if not has_ws_clients():
+        return
+    try:
+        from app import socketio
+        socketio.emit(event_name, data)
+    except Exception:
+        pass
+
+
+# ═══════════════════════════════════════════════════════════════
+# GStreamer Pipeline Builder (Hardware-accelerated on Jetson)
+# ═══════════════════════════════════════════════════════════════
+
+def build_gstreamer_pipeline(camera_id, width=640, height=480, fps=30, use_mjpeg=True):
+    """
+    Build GStreamer pipeline string for cv2.VideoCapture on Jetson.
+    
+    Uses v4l2src (NOT nvarguscamerasrc) for USB cameras.
+    MJPEG mode: camera outputs JPEG → GStreamer decodes → BGR for OpenCV
+      - Less USB bandwidth (compressed on camera)
+      - Leverages Jetson hardware JPEG decoder
+    Raw mode: camera outputs raw frames → GStreamer converts to BGR
+      - Higher USB bandwidth but simpler pipeline
+    
+    Args:
+        camera_id: /dev/videoN index
+        width: capture width
+        height: capture height
+        fps: target framerate
+        use_mjpeg: True for MJPEG decode pipeline (recommended for USB cameras)
+    
+    Returns:
+        GStreamer pipeline string for cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
+    """
+    if use_mjpeg:
+        # MJPEG pipeline: camera sends compressed JPEG → HW decode → BGR
+        # io-mode=2 (mmap) is fastest for V4L2. drop=true + max-buffers=1 = zero latency.
+        return (
+            f"v4l2src device=/dev/video{camera_id} io-mode=2 ! "
+            f"image/jpeg,width={width},height={height},framerate={fps}/1 ! "
+            f"jpegdec ! "
+            f"videoconvert ! "
+            f"video/x-raw,format=BGR ! "
+            f"appsink drop=true max-buffers=1 sync=false"
+        )
+    else:
+        # Raw pipeline: camera sends uncompressed frames → convert to BGR
+        return (
+            f"v4l2src device=/dev/video{camera_id} io-mode=2 ! "
+            f"video/x-raw,width={width},height={height},framerate={fps}/1 ! "
+            f"videoconvert ! "
+            f"video/x-raw,format=BGR ! "
+            f"appsink drop=true max-buffers=1 sync=false"
+        )
+
+
+def get_jetson_camera_pipelines(camera_id, width=640, height=480, fps=30):
+    """
+    Get ordered list of camera pipelines to try on Jetson.
+    GStreamer MJPEG first (fastest), then GStreamer raw, then V4L2 fallback.
+    
+    Returns: list of (pipeline, backend) tuples
+    """
+    return [
+        # 1. GStreamer MJPEG (hardware-accelerated, lowest latency)
+        (build_gstreamer_pipeline(camera_id, width, height, fps, use_mjpeg=True), cv2.CAP_GSTREAMER),
+        # 2. GStreamer raw (fallback if camera doesn't support MJPEG)
+        (build_gstreamer_pipeline(camera_id, width, height, fps, use_mjpeg=False), cv2.CAP_GSTREAMER),
+        # 3. V4L2 direct (proven fallback on Orin Nano)
+        (camera_id, cv2.CAP_V4L2),
+        # 4. CAP_ANY (auto-detect)
+        (camera_id, cv2.CAP_ANY),
+        # 5. Direct index (last resort)
+        (camera_id, None),
+    ]
+
+
+# ═══════════════════════════════════════════════════════════════
+# ThreadedCamera — Dedicated Frame Grab Thread
+# ═══════════════════════════════════════════════════════════════
+
+class ThreadedCamera:
+    """
+    Wraps cv2.VideoCapture with a dedicated background thread that
+    continuously grabs frames. This ensures:
+    
+    1. ZERO STALE FRAMES: The internal V4L2 buffer is constantly drained,
+       so read() always returns the most recent frame (not a buffered old one).
+    2. NON-BLOCKING READS: The video thread never blocks on camera I/O.
+       It just picks up the latest frame from memory.
+    3. DECOUPLED TIMING: Camera capture runs at the camera's native FPS,
+       while the video thread runs at its own pace.
+    
+    Drop-in usage:
+        tcam = ThreadedCamera(cap)
+        ret, frame = tcam.read()   # Always returns latest frame
+        tcam.release()             # Stops thread + releases camera
+    """
+    
+    def __init__(self, cap):
+        self.cap = cap
+        self._ret = False
+        self._frame = None
+        self._frame_id = 0
+        self._lock = threading.Lock()
+        self._stopped = False
+        self._thread = threading.Thread(target=self._update, daemon=True)
+        self._thread.start()
+    
+    def _update(self):
+        """Background thread: continuously grab frames from the camera."""
+        while not self._stopped:
+            try:
+                if self.cap is None or not self.cap.isOpened():
+                    time.sleep(0.01)
+                    continue
+                ret, frame = self.cap.read()
+                if ret and frame is not None:
+                    with self._lock:
+                        self._ret = True
+                        self._frame = frame
+                        self._frame_id += 1
+                else:
+                    # Failed read — brief sleep to avoid CPU spin
+                    time.sleep(0.001)
+            except Exception:
+                if self._stopped:
+                    break
+                time.sleep(0.01)
+    
+    def read(self):
+        """
+        Return the latest frame captured by the background thread.
+        Returns (ret, frame) — frame is the SAME numpy array held by the thread.
+        Caller should .copy() if it needs to modify the frame.
+        """
+        with self._lock:
+            if self._frame is None:
+                return False, None
+            return self._ret, self._frame
+    
+    @property
+    def frame_id(self):
+        """Monotonically increasing frame counter. Use to detect new frames."""
+        with self._lock:
+            return self._frame_id
+    
+    def isOpened(self):
+        """Check if underlying camera is still open."""
+        return (not self._stopped and 
+                self.cap is not None and 
+                self.cap.isOpened())
+    
+    def release(self):
+        """Stop the grab thread and release the underlying camera."""
+        self._stopped = True
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        if self.cap:
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+    
+    def set(self, prop, value):
+        """Delegate property set to underlying camera."""
+        if self.cap:
+            return self.cap.set(prop, value)
+        return False
+    
+    def get(self, prop):
+        """Delegate property get to underlying camera."""
+        if self.cap:
+            return self.cap.get(prop)
+        return 0
 
 
 def acquire_camera_lock(service_name, timeout=5.0):
@@ -83,14 +291,25 @@ def force_release_camera(cap, service_name="unknown"):
     CRITICAL: Must NEVER block - uses timeout-protected release.
     On stuck cameras, cap.grab()/cap.release() can block at the V4L2 kernel level.
     
+    Supports both cv2.VideoCapture and ThreadedCamera objects.
+    
     Args:
-        cap: OpenCV VideoCapture object
+        cap: OpenCV VideoCapture or ThreadedCamera object
         service_name: Name of the service for logging
     
     Returns:
         None (cap is released and should be set to None by caller)
     """
     if cap is None:
+        return
+    
+    # Handle ThreadedCamera wrapper — stops its internal thread + releases underlying cap
+    if isinstance(cap, ThreadedCamera):
+        try:
+            cap.release()
+            print(f"📷 ThreadedCamera released by: {service_name}")
+        except Exception:
+            print(f"⚠️ ThreadedCamera release failed for {service_name}")
         return
     
     # DO NOT call cap.grab() here - if the camera is stuck, grab() will block

@@ -408,17 +408,14 @@ def get_camera_pipeline(camera_id=0):
     
     if is_jetson:
         if is_jetson_orin:
-            print("🚀 Jetson Orin Nano detected - Using optimized pipeline")
+            print("🚀 Jetson Orin Nano detected - Using GStreamer + V4L2 pipelines")
         else:
-            print("📹 Jetson Nano detected - Using optimized pipeline")
+            print("📹 Jetson Nano detected - Using GStreamer + V4L2 pipelines")
         
-        # OPTIMIZED: V4L2 is proven to work on Orin Nano USB cameras.
-        # GStreamer pipelines removed - they fail on this build and each costs 0.3s.
-        return [
-            (camera_id, cv2.CAP_V4L2),      # V4L2 FIRST (proven on Orin Nano)
-            (camera_id, cv2.CAP_ANY),        # CAP_ANY as backup
-            (camera_id, None)                # Direct index (last resort)
-        ]
+        # OPTIMIZED: GStreamer MJPEG first (hardware decode, zero-copy, lowest latency),
+        # then V4L2 fallback (proven on Orin Nano USB cameras).
+        from app.services.camera_manager import get_jetson_camera_pipelines
+        return get_jetson_camera_pipelines(camera_id, width=640, height=480, fps=30)
     
     elif system == "Linux":
         print("🐧 Linux detected - Using V4L2 GStreamer")
@@ -443,8 +440,12 @@ class VideoStreamManager:
     """
     HIGH PERFORMANCE ARCHITECTURE: Two Parallel Threads
     
-    Thread 1 (Video): Camera → Encode → Stream (FAST, no AI)
+    Thread 1 (Video): Camera → Encode → Stream (FAST, no AI) + SocketIO push
     Thread 2 (AI): Copy frame → Detect → Update status (SLOW, independent)
+    
+    OPTIMIZATIONS:
+      - ThreadedCamera: dedicated grab thread → always-latest frame, zero stale reads
+      - SocketIO: push frames + status to frontend (eliminates HTTP polling overhead)
     
     Result: Smooth 30 FPS video + accurate detection, NO LAG!
     """
@@ -454,6 +455,7 @@ class VideoStreamManager:
         self.detector = get_global_detector(model_path)
         self.camera_id = camera_id
         self.cap = None
+        self.threaded_cam = None  # ThreadedCamera wrapper
         self.is_running = False
         self.lock = threading.Lock()
         self._stop_event = threading.Event()  # More reliable stop signal
@@ -488,8 +490,8 @@ class VideoStreamManager:
             self.jpeg_quality = 70  # Higher for powerful machines
     
     def _open_camera(self):
-        """Open camera with platform-specific optimizations and better error handling"""
-        if self.cap is not None and self.cap.isOpened():
+        """Open camera with platform-specific optimizations and ThreadedCamera wrapper"""
+        if self.threaded_cam is not None and self.threaded_cam.isOpened():
             return True
         
         print(f"📹 Opening camera {self.camera_id}...")
@@ -549,7 +551,10 @@ class VideoStreamManager:
                 
                 if success:
                     open_time = time.time() - start_time
-                    print(f" Camera opened in {open_time:.2f}s\n")
+                    # Wrap in ThreadedCamera for always-latest frame reads
+                    from app.services.camera_manager import ThreadedCamera
+                    self.threaded_cam = ThreadedCamera(self.cap)
+                    print(f" Camera opened in {open_time:.2f}s (ThreadedCamera active)\n")
                     return True
                 else:
                     print(f"    Could not read frames")
@@ -580,7 +585,7 @@ class VideoStreamManager:
             return False
         
         # Open camera if not already open
-        if self.cap is None or not self.cap.isOpened():
+        if self.threaded_cam is None or not self.threaded_cam.isOpened():
             if not self._open_camera():
                 release_camera_lock("pothole")  # Release lock if camera open fails
                 return False
@@ -607,13 +612,18 @@ class VideoStreamManager:
     def _video_stream_loop(self):
         """
         THREAD 1: FAST Video Streaming - SMOOTH LAG-FREE FOR JETSON
-        Applies latest detection overlay and streams at 15 FPS (Jetson optimized)
+        Uses ThreadedCamera for always-latest frames.
+        Pushes frames via SocketIO (no HTTP polling overhead).
         """
         frame_counter = 0
         last_gc = time.time()
+        last_frame_id = 0
+        last_ws_emit = 0
+        ws_emit_interval = 0.040 if (hasattr(self.detector, 'is_jetson') and self.detector.is_jetson) else 0.030  # 25fps Jetson, 33fps desktop
         
         while self.is_running and not self._stop_event.is_set():
-            if not self.cap or not self.cap.isOpened():
+            tcam = self.threaded_cam
+            if tcam is None or not tcam.isOpened():
                 break
             
             # Quick check for stop signal
@@ -629,19 +639,28 @@ class VideoStreamManager:
                 last_gc = current_time
                 print(f"🗑️ Pothole: GC performed (frame {frame_counter})")
             
-            # BUTTERY SMOOTH: Single read for maximum FPS
-            # Using single read() instead of double grab() gives 2x FPS
-            ret, frame = self.cap.read()
+            # Read latest frame from ThreadedCamera (non-blocking, always fresh)
+            current_frame_id = tcam.frame_id
+            if current_frame_id == last_frame_id:
+                # No new frame yet — brief sleep to avoid CPU spin
+                if self._stop_event.wait(timeout=0.002):
+                    break
+                continue
+            last_frame_id = current_frame_id
+            
+            ret, frame = tcam.read()
             if not ret or frame is None:
                 if self._stop_event.wait(timeout=0.001):
                     break
                 continue
             
+            # Need a copy since ThreadedCamera may overwrite the buffer
+            frame = frame.copy()
             frame_counter += 1
             
-            # Save raw frame for AI thread (NO COPY for speed) + get latest mask
+            # Save raw frame for AI thread + get latest mask
             with self.lock:
-                self.latest_frame = frame  # Direct reference, AI thread will copy if needed
+                self.latest_frame = frame  # AI thread will copy if needed
                 current_mask = self.current_mask
             
             # Quick check for stop signal before heavy operations
@@ -681,6 +700,13 @@ class VideoStreamManager:
                 if old_frame is not None:
                     del old_frame
                 del buffer
+                
+                # Push frame via SocketIO (rate-limited)
+                now = time.time()
+                if now - last_ws_emit >= ws_emit_interval:
+                    from app.services.camera_manager import emit_ws_event
+                    emit_ws_event('pothole_top_frame', frame_bytes)
+                    last_ws_emit = now
             
             # Micro-sleep to prevent CPU thrashing (improves overall smoothness)
             time.sleep(0.001)
@@ -764,6 +790,12 @@ class VideoStreamManager:
                     with self.lock:
                         self.current_mask = mask_full
                         self.pothole_detected = True
+                    # Push status via SocketIO (instant, no polling needed)
+                    from app.services.camera_manager import emit_ws_event
+                    emit_ws_event('pothole_status', {
+                        'running': True, 'pothole_detected': True,
+                        'top_pothole_detected': True, 'bottom_pothole_detected': False
+                    })
             else:
                 if detections_count >= self.min_detections_to_continue:
                     self.frames_since_detection = 0
@@ -777,6 +809,12 @@ class VideoStreamManager:
                         with self.lock:
                             self.current_mask = None
                             self.pothole_detected = False
+                        # Push cleared status via SocketIO
+                        from app.services.camera_manager import emit_ws_event
+                        emit_ws_event('pothole_status', {
+                            'running': True, 'pothole_detected': False,
+                            'top_pothole_detected': False, 'bottom_pothole_detected': False
+                        })
             
             # Frame skipping is now handled at the start of the loop
         
@@ -821,7 +859,11 @@ class VideoStreamManager:
                     thread.join(timeout=remaining)
             
             # Release camera to unblock stuck threads
-            if self.cap is not None:
+            if self.threaded_cam is not None:
+                force_release_camera(self.threaded_cam, "pothole")
+                self.threaded_cam = None
+                self.cap = None
+            elif self.cap is not None:
                 force_release_camera(self.cap, "pothole")
                 self.cap = None
             
@@ -874,6 +916,8 @@ class VideoStreamManager:
     
     def is_active(self):
         """Check if stream is active"""
+        if self.threaded_cam is not None:
+            return self.is_running and self.threaded_cam.isOpened()
         return self.is_running and self.cap is not None and self.cap.isOpened()
 
 
@@ -908,6 +952,8 @@ class DualCameraManager:
         # Camera captures
         self.top_cap = None
         self.bottom_cap = None
+        self.top_threaded_cam = None   # ThreadedCamera wrappers
+        self.bottom_threaded_cam = None
         
         # Thread-safe control
         self.is_running = False
@@ -1051,9 +1097,14 @@ class DualCameraManager:
                 if success:
                     if position == 'top':
                         self.top_cap = cap
+                        # Wrap in ThreadedCamera for always-latest frame reads
+                        from app.services.camera_manager import ThreadedCamera
+                        self.top_threaded_cam = ThreadedCamera(cap)
                     else:
                         self.bottom_cap = cap
-                    print(f"✓ {position.capitalize()} camera opened")
+                        from app.services.camera_manager import ThreadedCamera
+                        self.bottom_threaded_cam = ThreadedCamera(cap)
+                    print(f"✓ {position.capitalize()} camera opened (ThreadedCamera active)")
                     return True
                 else:
                     cap.release()
@@ -1107,14 +1158,16 @@ class DualCameraManager:
         return True
     
     def _top_video_loop(self):
-        """Video streaming loop for top camera"""
+        """Video streaming loop for top camera — ThreadedCamera + SocketIO"""
         frame_counter = 0
         last_gc = time.time()
+        last_frame_id = 0
+        last_ws_emit = 0
+        ws_emit_interval = 0.040 if self.is_jetson else 0.030  # 25fps Jetson, ~33fps desktop
         
         while self.is_running and not self._stop_event.is_set():
-            # Local reference - safe even if stop() sets self.top_cap = None
-            cap = self.top_cap
-            if not cap or not cap.isOpened():
+            tcam = self.top_threaded_cam
+            if tcam is None or not tcam.isOpened():
                 if self._stop_event.wait(timeout=0.01):
                     break
                 continue
@@ -1127,28 +1180,26 @@ class DualCameraManager:
                     torch.cuda.empty_cache()
                 last_gc = current_time
             
-            # Grab frames using local cap ref (safe if stop() releases camera)
-            try:
-                cap.grab()
-                if self._stop_event.is_set():
+            # Read latest frame from ThreadedCamera (non-blocking)
+            current_fid = tcam.frame_id
+            if current_fid == last_frame_id:
+                if self._stop_event.wait(timeout=0.002):
                     break
-                if not cap.grab():
-                    if self._stop_event.wait(timeout=0.001):
-                        break
-                    continue
-                ret, frame = cap.retrieve()
-            except Exception:
-                break
+                continue
+            last_frame_id = current_fid
+            
+            ret, frame = tcam.read()
             if not ret or frame is None:
                 if self._stop_event.wait(timeout=0.001):
                     break
                 continue
             
+            frame = frame.copy()
             frame_counter += 1
             
             # Save for AI thread
             with self.lock:
-                self.top_latest_frame = frame.copy()
+                self.top_latest_frame = frame
                 current_mask = self.top_current_mask
             
             if self._stop_event.is_set():
@@ -1165,7 +1216,7 @@ class DualCameraManager:
             
             # Resize for Jetson
             if self.is_jetson:
-                overlay_frame = cv2.resize(overlay_frame, (480, 360), interpolation=cv2.INTER_AREA)
+                overlay_frame = cv2.resize(overlay_frame, (480, 360), interpolation=cv2.INTER_NEAREST)
             
             # Encode
             encode_param = [
@@ -1183,18 +1234,27 @@ class DualCameraManager:
                     if self.top_encoded_frame is not None:
                         del self.top_encoded_frame
                     self.top_encoded_frame = frame_bytes
+                
+                # Push frame via SocketIO (rate-limited)
+                now = time.time()
+                if now - last_ws_emit >= ws_emit_interval:
+                    from app.services.camera_manager import emit_ws_event
+                    emit_ws_event('pothole_top_frame', frame_bytes)
+                    last_ws_emit = now
         
         print("🛑 Top video thread exiting")
     
     def _bottom_video_loop(self):
-        """Video streaming loop for bottom camera"""
+        """Video streaming loop for bottom camera — ThreadedCamera + SocketIO"""
         frame_counter = 0
         last_gc = time.time()
+        last_frame_id = 0
+        last_ws_emit = 0
+        ws_emit_interval = 0.040 if self.is_jetson else 0.030
         
         while self.is_running and not self._stop_event.is_set():
-            # Local reference - safe even if stop() sets self.bottom_cap = None
-            cap = self.bottom_cap
-            if not cap or not cap.isOpened():
+            tcam = self.bottom_threaded_cam
+            if tcam is None or not tcam.isOpened():
                 if self._stop_event.wait(timeout=0.01):
                     break
                 continue
@@ -1207,28 +1267,26 @@ class DualCameraManager:
                     torch.cuda.empty_cache()
                 last_gc = current_time
             
-            # Grab frames using local cap ref (safe if stop() releases camera)
-            try:
-                cap.grab()
-                if self._stop_event.is_set():
+            # Read latest frame from ThreadedCamera
+            current_fid = tcam.frame_id
+            if current_fid == last_frame_id:
+                if self._stop_event.wait(timeout=0.002):
                     break
-                if not cap.grab():
-                    if self._stop_event.wait(timeout=0.001):
-                        break
-                    continue
-                ret, frame = cap.retrieve()
-            except Exception:
-                break
+                continue
+            last_frame_id = current_fid
+            
+            ret, frame = tcam.read()
             if not ret or frame is None:
                 if self._stop_event.wait(timeout=0.001):
                     break
                 continue
             
+            frame = frame.copy()
             frame_counter += 1
             
             # Save for AI thread
             with self.lock:
-                self.bottom_latest_frame = frame.copy()
+                self.bottom_latest_frame = frame
                 current_mask = self.bottom_current_mask
             
             if self._stop_event.is_set():
@@ -1245,7 +1303,7 @@ class DualCameraManager:
             
             # Resize for Jetson
             if self.is_jetson:
-                overlay_frame = cv2.resize(overlay_frame, (480, 360), interpolation=cv2.INTER_AREA)
+                overlay_frame = cv2.resize(overlay_frame, (480, 360), interpolation=cv2.INTER_NEAREST)
             
             # Encode
             encode_param = [
@@ -1263,6 +1321,13 @@ class DualCameraManager:
                     if self.bottom_encoded_frame is not None:
                         del self.bottom_encoded_frame
                     self.bottom_encoded_frame = frame_bytes
+                
+                # Push frame via SocketIO (rate-limited)
+                now = time.time()
+                if now - last_ws_emit >= ws_emit_interval:
+                    from app.services.camera_manager import emit_ws_event
+                    emit_ws_event('pothole_bottom_frame', frame_bytes)
+                    last_ws_emit = now
         
         print("🛑 Bottom video thread exiting")
     
@@ -1325,6 +1390,7 @@ class DualCameraManager:
             detections_count = sum(self.top_detection_history)
             
             # Hysteresis
+            from app.services.camera_manager import emit_ws_event
             if not self.top_is_currently_detecting:
                 if detections_count >= self.min_detections_to_start:
                     self.top_is_currently_detecting = True
@@ -1332,6 +1398,10 @@ class DualCameraManager:
                     with self.lock:
                         self.top_current_mask = mask_full
                         self.top_pothole_detected = True
+                    emit_ws_event('pothole_status', {
+                        'top_detected': True,
+                        'bottom_detected': self.bottom_pothole_detected
+                    })
             else:
                 if detections_count >= self.min_detections_to_continue:
                     self.top_frames_since_detection = 0
@@ -1345,8 +1415,10 @@ class DualCameraManager:
                         with self.lock:
                             self.top_current_mask = None
                             self.top_pothole_detected = False
-            
-            # Frame skip on CPU - already handled at loop start
+                        emit_ws_event('pothole_status', {
+                            'top_detected': False,
+                            'bottom_detected': self.bottom_pothole_detected
+                        })
         
         print("🛑 Top AI thread exiting")
     
@@ -1409,6 +1481,7 @@ class DualCameraManager:
             detections_count = sum(self.bottom_detection_history)
             
             # Hysteresis
+            from app.services.camera_manager import emit_ws_event
             if not self.bottom_is_currently_detecting:
                 if detections_count >= self.min_detections_to_start:
                     self.bottom_is_currently_detecting = True
@@ -1416,6 +1489,10 @@ class DualCameraManager:
                     with self.lock:
                         self.bottom_current_mask = mask_full
                         self.bottom_pothole_detected = True
+                    emit_ws_event('pothole_status', {
+                        'top_detected': self.top_pothole_detected,
+                        'bottom_detected': True
+                    })
             else:
                 if detections_count >= self.min_detections_to_continue:
                     self.bottom_frames_since_detection = 0
@@ -1429,8 +1506,10 @@ class DualCameraManager:
                         with self.lock:
                             self.bottom_current_mask = None
                             self.bottom_pothole_detected = False
-            
-            # Frame skipping is now handled at the start of the loop
+                        emit_ws_event('pothole_status', {
+                            'top_detected': self.top_pothole_detected,
+                            'bottom_detected': False
+                        })
         
         print("🛑 Bottom AI thread exiting")
     
@@ -1479,7 +1558,14 @@ class DualCameraManager:
                     remaining = max(0.05, deadline - time.time())
                     thread.join(timeout=remaining)
             
-            # PHASE 3: Release cameras to unblock stuck threads
+            # PHASE 3: Release ThreadedCameras first, then raw caps
+            if self.top_threaded_cam is not None:
+                self.top_threaded_cam.release()
+                self.top_threaded_cam = None
+            if self.bottom_threaded_cam is not None:
+                self.bottom_threaded_cam.release()
+                self.bottom_threaded_cam = None
+            
             if self.top_cap is not None:
                 force_release_camera(self.top_cap, "pothole_top")
                 self.top_cap = None

@@ -1,7 +1,11 @@
 from flask import Flask
 from flask_cors import CORS
+from flask_socketio import SocketIO
 from app.config import Config
 import os
+
+# Global SocketIO instance — importable by services for real-time frame/status push
+socketio = SocketIO()
 
 # Global flag to prevent re-initialization on Flask reloader
 _initialized = False
@@ -14,6 +18,31 @@ def create_app():
     
     # Enable CORS
     CORS(app)
+    
+    # ─── Initialize Flask-SocketIO ───
+    # async_mode='threading' for compatibility with existing threading.Thread workers.
+    # Supports emitting from background threads (video/AI threads) without issues.
+    socketio.init_app(
+        app,
+        cors_allowed_origins="*",
+        async_mode='threading',
+        ping_timeout=10,
+        ping_interval=5,
+        max_http_buffer_size=1 * 1024 * 1024,  # 1 MB max for binary frames
+    )
+    
+    # ─── SocketIO client tracking (for efficient emit skipping) ───
+    from app.services.camera_manager import ws_client_connected, ws_client_disconnected
+    
+    @socketio.on('connect')
+    def handle_connect():
+        ws_client_connected()
+        print('🔌 WebSocket client connected')
+    
+    @socketio.on('disconnect')
+    def handle_disconnect():
+        ws_client_disconnected()
+        print('🔌 WebSocket client disconnected')
     
     # Register blueprints
     from app.routes.hello_routes import hello_bp
