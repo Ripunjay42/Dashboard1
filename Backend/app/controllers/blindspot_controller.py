@@ -1,6 +1,7 @@
 from flask import Response, jsonify
 from app.services.blindspot_detector import DualCameraManager
 import threading
+import gc
 
 # Global dual camera manager instance
 camera_manager = None
@@ -8,168 +9,108 @@ _operation_lock = threading.Lock()  # Prevent concurrent start/stop operations
 _generation_id = 0  # Incremented on each start - stale MJPEG stream generators check this to exit
 
 
-def _clear_other_controllers():
-    """Clear other controllers' global managers to prevent stale references after nuke."""
+def _stop_other_features():
+    """Stop other features' detector threads (cameras stay in pool)."""
     try:
         from app.controllers import pothole_controller
         if pothole_controller.camera_manager is not None:
+            pothole_controller._generation_id += 1
+            pothole_controller.camera_manager.stop()
             pothole_controller.camera_manager = None
         if pothole_controller.video_manager is not None:
+            try:
+                pothole_controller.video_manager.stop()
+            except Exception:
+                pass
             pothole_controller.video_manager = None
     except Exception:
         pass
     try:
         from app.controllers import dms_controller
         if dms_controller.dms_manager is not None:
+            dms_controller._generation_id += 1
+            dms_controller.dms_manager.stop()
             dms_controller.dms_manager = None
     except Exception:
         pass
 
 
-def initialize_cameras(left_cam_id=0, right_cam_id=1, camera_mode='left'):
-    """Initialize the dual camera manager with optional single camera mode"""
-    global camera_manager
-    if camera_manager is None:
-        camera_manager = DualCameraManager(left_cam_id, right_cam_id, camera_mode)
-    return camera_manager
-
-
 def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
-    """Start the blind spot detection with single or dual camera mode"""
+    """Start the blind spot detection with camera pool (near-instant switching)"""
     global camera_manager, _generation_id
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
-        return {'status': 'error', 'message': 'Operation in progress (cleanup taking longer than expected). Please retry in a few seconds.'}, 409
+        return {'status': 'error', 'message': 'Operation in progress. Please retry in a few seconds.'}, 409
     
     try:
-        import time
-        from app.services.camera_manager import acquire_camera_lock, release_camera_lock, nuke_all_services, register_active_service, unregister_service
-        
-        # ⚡ FAST SWITCH: Nuke ALL other services (pothole, dms) so camera lock is free
-        nuke_all_services(except_service='blindspot')
-        
-        # Also clear other controllers' globals to prevent stale references
-        _clear_other_controllers()
-        
-        # === SELF-HEALING: Nuke our own previous session ===
-        if camera_manager is not None:
-            print("🔄 Self-healing: Nuking previous blindspot session...")
-            _generation_id += 1  # Kill lingering MJPEG generators immediately
-            from app.services.camera_manager import force_nuke_manager
-            force_nuke_manager(camera_manager, 'blindspot')
-            camera_manager = None
-            print("✓ Previous blindspot session nuked")
-        
-        unregister_service('blindspot')
-        
-        # V4L2 settle time — reduced for fast switching
-        time.sleep(0.1)
-        
-        manager = initialize_cameras(left_cam_id, right_cam_id, camera_mode)
-        
-        # JETSON: Acquire camera lock FIRST to prevent race conditions
-        if not acquire_camera_lock('blindspot', timeout=5.0):
-            print("❌ Could not acquire camera lock - another service may be using the camera")
-            return {'status': 'error', 'message': 'Failed to acquire camera lock (another service is using cameras)'}, 500
-        
-        # Load detector model first (singleton, fast if already loaded)
+        # Load detector model (singleton, fast if already loaded)
         from app.services.blindspot_detector import get_global_detector
         get_global_detector()
         
-        # Run start() in a thread with timeout to prevent _operation_lock from being held forever
-        # if _open_cameras() hangs (e.g., old unreleased cap still holds V4L2 device)
-        start_result = [False]
-        start_error = [None]
-        def _do_start():
-            try:
-                start_result[0] = manager.start()
-            except Exception as e:
-                start_error[0] = e
+        # Stop other features' threads (cameras stay in pool)
+        _stop_other_features()
         
-        start_thread = threading.Thread(target=_do_start, daemon=True)
-        start_thread.start()
-        start_thread.join(timeout=10.0)  # 10s max for camera open
-        
-        if start_thread.is_alive():
-            # start() is stuck (camera open blocked) - abort
-            print("❌ Camera start timed out (V4L2 device may be stuck)")
-            try:
-                manager.running = False
-                manager.active = False
-                manager._stop_event.set()
-            except:
-                pass
-            release_camera_lock('blindspot')
+        # Stop our own previous session (threads only in pool mode)
+        if camera_manager is not None:
+            _generation_id += 1
+            camera_manager.stop()
             camera_manager = None
-            return {'status': 'error', 'message': 'Camera start timed out - please try again'}, 500
         
-        if start_error[0]:
-            raise start_error[0]
+        # Get cameras from the persistent pool (opens on first call, instant after)
+        from app.services.camera_pool import get_camera
+        left_tcam = get_camera('blindspot_left', left_cam_id)
+        right_tcam = get_camera('blindspot_right', right_cam_id)
         
-        if start_result[0]:
-            _generation_id += 1  # Invalidate any stale MJPEG stream generators
-            register_active_service('blindspot', camera_manager)
+        if left_tcam is None and right_tcam is None:
+            print("❌ Failed to get any cameras from pool")
+            return {'status': 'error', 'message': 'Failed to open cameras'}, 500
+        
+        # Create manager and inject pool cameras (no camera open needed)
+        manager = DualCameraManager(left_cam_id, right_cam_id, camera_mode)
+        manager.set_cameras(left_tcam, right_tcam)
+        camera_manager = manager
+        
+        # Start detector threads (near-instant, cameras already open)
+        if manager.start():
+            _generation_id += 1
             return {'status': 'success', 'message': 'Detection started'}
         else:
-            # IMPORTANT: Release lock if start failed
-            release_camera_lock('blindspot')
             camera_manager = None
-            unregister_service('blindspot')
             return {'status': 'error', 'message': 'Failed to start detection'}, 500
     except Exception as e:
-        # IMPORTANT: Release lock on any exception
-        try:
-            from app.services.camera_manager import release_camera_lock
-            release_camera_lock('blindspot')
-        except:
-            pass
         camera_manager = None
-        unregister_service('blindspot')
         return {'status': 'error', 'message': str(e)}, 500
     finally:
         _operation_lock.release()
 
 
 def stop_detection():
-    """Stop the blind spot detection and reset manager for clean restart"""
+    """Stop the blind spot detection (threads only, cameras stay in pool)"""
     global camera_manager, _generation_id
-    import gc
-    import torch
-    from app.services.camera_manager import unregister_service
     
     # Kill MJPEG generators immediately so Flask threads free up
     _generation_id += 1
     
-    # Unregister from service registry immediately
-    unregister_service('blindspot')
-    
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
-        # Lock busy - use non-blocking nuke instead of just signaling
         if camera_manager is not None:
-            print("⚠️ CLEANUP: Lock busy, nuking blindspot manager...")
-            from app.services.camera_manager import force_nuke_manager
-            force_nuke_manager(camera_manager, 'blindspot')
+            try:
+                camera_manager.stop()
+            except Exception:
+                pass
             camera_manager = None
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
         if camera_manager is not None:
-            print("🧹 CLEANUP: Stopping blindspot detection...")
-            from app.services.camera_manager import force_nuke_manager
-            force_nuke_manager(camera_manager, 'blindspot')
+            camera_manager.stop()  # Pool mode: only stops threads
             camera_manager = None
-            
-            # JETSON: Clear CUDA cache if available
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            
-            gc.collect()
-            
-            print("✅ CLEANUP: Blindspot cleanup complete")
-            return {'status': 'success', 'message': 'Detection stopped'}
-        return {'status': 'success', 'message': 'Detection was not running'}
+        
+        gc.collect()
+        
+        print("✅ Blindspot cleanup complete")
+        return {'status': 'success', 'message': 'Detection stopped'}
     finally:
         _operation_lock.release()
 

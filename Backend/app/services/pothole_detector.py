@@ -577,7 +577,7 @@ class VideoStreamManager:
             return True
         
         # Import camera manager for lock management
-        from app.services.camera_manager import acquire_camera_lock, release_camera_lock
+        from app.services.camera_manager import acquire_camera_lock, release_camera_lock, force_release_camera
         
         # Acquire camera lock before opening
         if not acquire_camera_lock("pothole", timeout=5.0):
@@ -591,6 +591,20 @@ class VideoStreamManager:
                 return False
         else:
             print("Camera already initialized, starting threads...")
+        
+        # ⚡ GUARD: Check if we were nuked during camera open (fast-switch race).
+        # If _stop_event was set by force_nuke_manager(), bail out instead of
+        # overriding the nuke with is_running=True / _stop_event.clear().
+        if self._stop_event.is_set():
+            print("⚠️ Pothole: Aborted - nuked during camera open (fast-switch)")
+            if self.threaded_cam:
+                force_release_camera(self.threaded_cam, "pothole-aborted")
+                self.threaded_cam = None
+            if self.cap:
+                force_release_camera(self.cap, "pothole-aborted")
+                self.cap = None
+            release_camera_lock("pothole")
+            return False
         
         self.is_running = True
         self._stop_event.clear()  # Clear stop event before starting threads
@@ -954,6 +968,7 @@ class DualCameraManager:
         self.bottom_cap = None
         self.top_threaded_cam = None   # ThreadedCamera wrappers
         self.bottom_threaded_cam = None
+        self._owns_cameras = True      # If False, stop() won't release cameras (pool mode)
         
         # Thread-safe control
         self.is_running = False
@@ -1022,6 +1037,17 @@ class DualCameraManager:
                 return 'jetson' in model or 'tegra' in model
         except:
             return False
+    
+    def set_cameras(self, top_tcam=None, bottom_tcam=None):
+        """
+        Provide pre-opened ThreadedCameras from the camera pool.
+        When set, start() skips _open_cameras() and stop() skips camera release.
+        """
+        if top_tcam is not None:
+            self.top_threaded_cam = top_tcam
+        if bottom_tcam is not None:
+            self.bottom_threaded_cam = bottom_tcam
+        self._owns_cameras = False
     
     def _open_cameras(self):
         """Open cameras based on camera_mode"""
@@ -1132,8 +1158,32 @@ class DualCameraManager:
                 print(f"   ❌ Failed to load detector: {e}")
                 return False
         
-        if not self._open_cameras():
-            from app.services.camera_manager import release_camera_lock
+        # Pool mode: cameras already provided via set_cameras()
+        # Legacy mode: open cameras ourselves
+        has_pool_cameras = not self._owns_cameras and (
+            self.top_threaded_cam is not None or self.bottom_threaded_cam is not None
+        )
+        
+        if not has_pool_cameras:
+            if not self._open_cameras():
+                from app.services.camera_manager import release_camera_lock
+                release_camera_lock("pothole")
+                return False
+        
+        # ⚡ GUARD: Check if we were nuked during camera open (fast-switch race).
+        if self._stop_event.is_set():
+            print("⚠️ Pothole DualCam: Aborted - nuked during camera open (fast-switch)")
+            from app.services.camera_manager import force_release_camera, release_camera_lock
+            for tcam_attr in ('top_threaded_cam', 'bottom_threaded_cam'):
+                tcam = getattr(self, tcam_attr, None)
+                if tcam:
+                    force_release_camera(tcam, f"pothole-{tcam_attr}-aborted")
+                    setattr(self, tcam_attr, None)
+            for cap_attr in ('top_cap', 'bottom_cap'):
+                cap = getattr(self, cap_attr, None)
+                if cap:
+                    force_release_camera(cap, f"pothole-{cap_attr}-aborted")
+                    setattr(self, cap_attr, None)
             release_camera_lock("pothole")
             return False
         
@@ -1534,7 +1584,7 @@ class DualCameraManager:
             return self.bottom_pothole_detected
     
     def stop(self):
-        """Stop all threads and release cameras - FAST for camera switching"""
+        """Stop all threads and optionally release cameras - FAST for camera switching"""
         print("🛑 Stopping dual camera pothole detection...")
         
         # PHASE 1: Signal threads to stop
@@ -1558,20 +1608,27 @@ class DualCameraManager:
                     remaining = max(0.05, deadline - time.time())
                     thread.join(timeout=remaining)
             
-            # PHASE 3: Release ThreadedCameras first, then raw caps
-            if self.top_threaded_cam is not None:
-                self.top_threaded_cam.release()
+            # PHASE 3: Release cameras ONLY if we own them (not pool mode)
+            if self._owns_cameras:
+                if self.top_threaded_cam is not None:
+                    self.top_threaded_cam.release()
+                    self.top_threaded_cam = None
+                if self.bottom_threaded_cam is not None:
+                    self.bottom_threaded_cam.release()
+                    self.bottom_threaded_cam = None
+                
+                if self.top_cap is not None:
+                    force_release_camera(self.top_cap, "pothole_top")
+                    self.top_cap = None
+                
+                if self.bottom_cap is not None:
+                    force_release_camera(self.bottom_cap, "pothole_bottom")
+                    self.bottom_cap = None
+            else:
+                # Pool mode: just detach references, don't release cameras
                 self.top_threaded_cam = None
-            if self.bottom_threaded_cam is not None:
-                self.bottom_threaded_cam.release()
                 self.bottom_threaded_cam = None
-            
-            if self.top_cap is not None:
-                force_release_camera(self.top_cap, "pothole_top")
                 self.top_cap = None
-            
-            if self.bottom_cap is not None:
-                force_release_camera(self.bottom_cap, "pothole_bottom")
                 self.bottom_cap = None
             
             # PHASE 4: Brief final join for threads that were stuck on cap.grab()
@@ -1591,8 +1648,9 @@ class DualCameraManager:
             print(f"❌ Error during dual pothole stop cleanup: {e}")
         
         finally:
-            # ALWAYS release lock, even if cleanup failed
-            release_camera_lock("pothole")
+            # Release camera lock only if we owned cameras
+            if self._owns_cameras:
+                release_camera_lock("pothole")
         
         # Clear buffers
         try:

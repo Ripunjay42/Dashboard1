@@ -361,6 +361,7 @@ class DualCameraManager:
         self.right_cap = None
         self.left_threaded_cam = None
         self.right_threaded_cam = None
+        self._owns_cameras = True      # If False, stop() won't release cameras (pool mode)
         
         self.detector = None
         self.is_jetson = False  # Will be detected
@@ -411,6 +412,20 @@ class DualCameraManager:
         return get_jetson_camera_pipelines(
             camera_id, width=FRAME_W, height=FRAME_H, fps=60
         )
+    
+    def set_cameras(self, left_tcam=None, right_tcam=None):
+        """
+        Provide pre-opened ThreadedCameras from the camera pool.
+        When set, start() skips _open_cameras() and stop() skips camera release.
+        """
+        if left_tcam is not None:
+            self.left_threaded_cam = left_tcam
+            # Mark left_cap as the underlying cap from ThreadedCamera for isOpened checks
+            self.left_cap = left_tcam.cap if left_tcam else None
+        if right_tcam is not None:
+            self.right_threaded_cam = right_tcam
+            self.right_cap = right_tcam.cap if right_tcam else None
+        self._owns_cameras = False
     
     def _detect_available_cameras(self):
         """Detect available cameras - Use requested camera IDs"""
@@ -671,10 +686,41 @@ class DualCameraManager:
         # NOTE: Camera lock is acquired by the controller, NOT here
         # This prevents double-lock acquisition issues
         
-        # Clear stop event before starting new threads
-        self._stop_event.clear()
+        # NOTE: Do NOT clear _stop_event before _open_cameras(). The controller
+        # does early registration, so force_nuke_manager() from another service
+        # could set _stop_event between registration and here. Clearing it would
+        # erase the abort signal. A fresh manager already has _stop_event unset.
         
-        if not self._open_cameras():
+        # Pool mode: cameras already provided via set_cameras()
+        # Legacy mode: open cameras ourselves
+        has_pool_cameras = not self._owns_cameras and (
+            self.left_threaded_cam is not None or self.right_threaded_cam is not None
+        )
+        
+        if not has_pool_cameras:
+            if not self._open_cameras():
+                return False
+        
+        # ⚡ GUARD: Check if we were nuked during camera open (fast-switch race).
+        # If _stop_event was set by force_nuke_manager(), bail out instead of
+        # overriding the nuke with running=True / active=True.
+        if self._stop_event.is_set():
+            print("⚠️ Blindspot: Aborted - nuked during camera open (fast-switch)")
+            if self._owns_cameras:
+                from app.services.camera_manager import force_release_camera
+                for tcam_attr in ('left_threaded_cam', 'right_threaded_cam'):
+                    tcam = getattr(self, tcam_attr, None)
+                    if tcam:
+                        force_release_camera(tcam, f"blindspot-{tcam_attr}-aborted")
+                        setattr(self, tcam_attr, None)
+                for cap_attr in ('left_cap', 'right_cap'):
+                    cap = getattr(self, cap_attr, None)
+                    if cap:
+                        force_release_camera(cap, f"blindspot-{cap_attr}-aborted")
+                        setattr(self, cap_attr, None)
+            else:
+                self.left_threaded_cam = None
+                self.right_threaded_cam = None
             return False
         
         # Load detector
@@ -683,6 +729,7 @@ class DualCameraManager:
         
         self.running = True
         self.active = True
+        self._stop_event.clear()  # Clear now — safe since we passed the guard check
         
         # Clear any GPU/CPU cache before starting (anti-lag optimization)
         try:
@@ -1121,24 +1168,31 @@ class DualCameraManager:
                     remaining = max(0.05, deadline - time.time())
                     thread.join(timeout=remaining)
             
-            # PHASE 3: Release ThreadedCameras first, then raw caps
-            if self.left_threaded_cam is not None:
-                self.left_threaded_cam.release()
+            # PHASE 3: Release cameras ONLY if we own them (not pool mode)
+            if self._owns_cameras:
+                if self.left_threaded_cam is not None:
+                    self.left_threaded_cam.release()
+                    self.left_threaded_cam = None
+                if self.right_threaded_cam is not None:
+                    self.right_threaded_cam.release()
+                    self.right_threaded_cam = None
+                
+                same_camera = (self.right_cap is not None and self.left_cap is not None 
+                               and self.right_cap is self.left_cap)
+                
+                if self.left_cap:
+                    force_release_camera(self.left_cap, "blindspot-left")
+                    self.left_cap = None
+                
+                if self.right_cap and not same_camera:
+                    force_release_camera(self.right_cap, "blindspot-right")
+                self.right_cap = None
+            else:
+                # Pool mode: just detach references, don't release cameras
                 self.left_threaded_cam = None
-            if self.right_threaded_cam is not None:
-                self.right_threaded_cam.release()
                 self.right_threaded_cam = None
-            
-            same_camera = (self.right_cap is not None and self.left_cap is not None 
-                           and self.right_cap is self.left_cap)
-            
-            if self.left_cap:
-                force_release_camera(self.left_cap, "blindspot-left")
                 self.left_cap = None
-            
-            if self.right_cap and not same_camera:
-                force_release_camera(self.right_cap, "blindspot-right")
-            self.right_cap = None
+                self.right_cap = None
             
             # PHASE 4: Brief wait for threads to notice camera release and exit
             for name, thread in threads:
@@ -1157,8 +1211,9 @@ class DualCameraManager:
             print(f"❌ Error during blindspot stop cleanup: {e}")
         
         finally:
-            # ALWAYS release camera lock, even if cleanup failed
-            release_camera_lock("blindspot")
+            # Release camera lock only if we owned cameras
+            if self._owns_cameras:
+                release_camera_lock("blindspot")
         
         # Clear buffers
         try:

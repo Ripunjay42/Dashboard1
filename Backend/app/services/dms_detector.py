@@ -247,6 +247,7 @@ class DMSStreamManager:
         self.camera_id = camera_id
         self.cap = None
         self.threaded_cam = None
+        self._owns_cameras = True      # If False, stop() won't release cameras (pool mode)
         self.is_running = False
         self.lock = threading.Lock()
         self._stop_event = threading.Event()  # More reliable stop signal
@@ -286,6 +287,15 @@ class DMSStreamManager:
         else:
             self.jpeg_quality = 70
             self.frame_size = (640, 480)
+    
+    def set_camera(self, tcam):
+        """
+        Provide a pre-opened ThreadedCamera from the camera pool.
+        When set, start() skips _open_camera() and stop() skips camera release.
+        """
+        self.threaded_cam = tcam
+        self.cap = tcam.cap if tcam else None
+        self._owns_cameras = False
     
     def _open_camera(self):
         """Open camera with platform-specific optimizations"""
@@ -360,15 +370,35 @@ class DMSStreamManager:
             return True
         
         # Import camera manager for lock management
-        from app.services.camera_manager import acquire_camera_lock, release_camera_lock
+        from app.services.camera_manager import acquire_camera_lock, release_camera_lock, force_release_camera
         
-        # Acquire camera lock before opening
-        if not acquire_camera_lock("dms", timeout=5.0):
-            print("❌ Could not acquire camera lock - another service may be using the camera")
-            return False
+        # Pool mode: cameras already provided via set_camera()
+        has_pool_camera = not self._owns_cameras and self.threaded_cam is not None
         
-        if not self._open_camera():
-            release_camera_lock("dms")  # Release lock if camera open fails
+        if not has_pool_camera:
+            # Legacy mode: acquire lock and open camera ourselves
+            if not acquire_camera_lock("dms", timeout=5.0):
+                print("❌ Could not acquire camera lock - another service may be using the camera")
+                return False
+            
+            if not self._open_camera():
+                release_camera_lock("dms")  # Release lock if camera open fails
+                return False
+        
+        # ⚡ GUARD: Check if we were nuked during camera open (fast-switch race).
+        if self._stop_event.is_set():
+            print("⚠️ DMS: Aborted - nuked during camera open (fast-switch)")
+            if self._owns_cameras:
+                if self.threaded_cam:
+                    force_release_camera(self.threaded_cam, "dms-aborted")
+                    self.threaded_cam = None
+                if self.cap:
+                    force_release_camera(self.cap, "dms-aborted")
+                    self.cap = None
+                release_camera_lock("dms")
+            else:
+                self.threaded_cam = None
+                self.cap = None
             return False
         
         self.is_running = True
@@ -607,13 +637,18 @@ class DMSStreamManager:
                     remaining = max(0.05, deadline - time.time())
                     thread.join(timeout=remaining)
             
-            # PHASE 3: Release ThreadedCamera first, then raw cap
-            if self.threaded_cam is not None:
-                self.threaded_cam.release()
+            # PHASE 3: Release cameras ONLY if we own them (not pool mode)
+            if self._owns_cameras:
+                if self.threaded_cam is not None:
+                    self.threaded_cam.release()
+                    self.threaded_cam = None
+                
+                if self.cap is not None:
+                    force_release_camera(self.cap, "dms")
+                    self.cap = None
+            else:
+                # Pool mode: just detach references, don't release cameras
                 self.threaded_cam = None
-            
-            if self.cap is not None:
-                force_release_camera(self.cap, "dms")
                 self.cap = None
             
             # PHASE 4: Brief final join for threads that were stuck on cap.grab()
@@ -631,8 +666,9 @@ class DMSStreamManager:
             print(f"❌ Error during DMS stop cleanup: {e}")
         
         finally:
-            # ALWAYS release camera lock, even if cleanup failed
-            release_camera_lock("dms")
+            # Release camera lock only if we owned cameras
+            if self._owns_cameras:
+                release_camera_lock("dms")
         
         # Clear all buffers
         try:

@@ -15,6 +15,7 @@ const DMSDetector = ({ onBack }) => {
   const API_URL = 'http://localhost:5000/api/dms';
   const hasStartedRef = useRef(false);
   const isMountedRef = useRef(true);
+  const startAbortRef = useRef(null);  // AbortController for pending /start fetch
 
   // ─── WebSocket frame stream ───
   useSocketFrame('dms_frame', imgRef, isActive);
@@ -38,6 +39,11 @@ const DMSDetector = ({ onBack }) => {
     
     return () => {
       isMountedRef.current = false;
+      // Abort any pending /start request so it doesn't race with the next feature
+      if (startAbortRef.current) {
+        startAbortRef.current.abort();
+        startAbortRef.current = null;
+      }
       fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
     };
   }, []);
@@ -48,7 +54,12 @@ const DMSDetector = ({ onBack }) => {
     try {
       setLoadingMessage('Starting DMS detection...');
       
+      // Abort any previous pending start request
+      if (startAbortRef.current) {
+        startAbortRef.current.abort();
+      }
       const controller = new AbortController();
+      startAbortRef.current = controller;
       const timeout = setTimeout(() => controller.abort(), 15000);
       
       const response = await fetch(`${API_URL}/start`, {

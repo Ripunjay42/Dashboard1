@@ -48,7 +48,15 @@ def force_cleanup():
         # NOTE: MQTT service is NOT stopped during cleanup
         # It should keep running for dashboard controls
         
-        # Emergency camera cleanup
+        # Shutdown the persistent camera pool (releases all cameras)
+        try:
+            from app.services.camera_pool import shutdown as pool_shutdown
+            pool_shutdown()
+            print("  ✓ Camera pool shut down")
+        except Exception as e:
+            print(f"  ✗ Camera pool shutdown error: {e}")
+        
+        # Emergency camera cleanup (legacy)
         cleanup_all_cameras()
         print("  ✓ Camera manager cleaned")
         

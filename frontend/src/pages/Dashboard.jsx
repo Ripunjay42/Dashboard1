@@ -365,8 +365,8 @@ const Dashboard = ({ onSelectUseCase }) => {
     const currentFeature = activeFeature;
     setIsSwitching(true);
     
-    // ⚡ INSTANT SWITCH: No sequential stop→wait→start.
-    // The backend /start endpoint auto-nukes all other services (service registry).
+    // ⚡ INSTANT SWITCH: The backend /start endpoint auto-stops other features' threads.
+    // Cameras stay open in the persistent pool — only detector threads restart.
     // We just unmount old component and immediately mount new one.
     if (currentFeature) {
       // Fire-and-forget stop (safety net — backend /start handles it anyway)
@@ -381,8 +381,8 @@ const Dashboard = ({ onSelectUseCase }) => {
       onSelectUseCase(featureId);
     }
     
-    // Allow next switch after brief debounce
-    setTimeout(() => setIsSwitching(false), 300);
+    // Allow next switch after brief debounce (reduced: pool makes switching near-instant)
+    setTimeout(() => setIsSwitching(false), 150);
   };
 
   return (

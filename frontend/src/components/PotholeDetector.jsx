@@ -15,6 +15,7 @@ const PotholeDetector = ({ onBack }) => {
   const hasStartedRef = useRef(false);
   const isMountedRef = useRef(true);
   const isSwitchingRef = useRef(false);
+  const startAbortRef = useRef(null);  // AbortController for pending /start fetch
 
   // ─── WebSocket frame streams ───
   const topWsActive = isActive && (viewMode === 'top' || viewMode === 'both');
@@ -39,6 +40,11 @@ const PotholeDetector = ({ onBack }) => {
     
     return () => {
       isMountedRef.current = false;
+      // Abort any pending /start request so it doesn't race with the next feature
+      if (startAbortRef.current) {
+        startAbortRef.current.abort();
+        startAbortRef.current = null;
+      }
       fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
     };
   }, []);
@@ -49,7 +55,12 @@ const PotholeDetector = ({ onBack }) => {
     try {
       setLoadingMessage(`Starting ${cameraMode === 'both' ? 'dual' : cameraMode} camera detection...`);
       
+      // Abort any previous pending start request
+      if (startAbortRef.current) {
+        startAbortRef.current.abort();
+      }
       const controller = new AbortController();
+      startAbortRef.current = controller;
       const timeout = setTimeout(() => controller.abort(), 15000);
       
       const response = await fetch(`${API_URL}/start`, {

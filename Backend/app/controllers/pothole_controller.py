@@ -2,6 +2,7 @@ from flask import Response, jsonify
 from app.services.pothole_detector import VideoStreamManager, DualCameraManager
 import threading
 import time
+import gc
 
 # Global video stream manager instance (for backward compatibility with single camera)
 video_manager = None
@@ -11,32 +12,28 @@ _operation_lock = threading.Lock()  # Prevent concurrent start/stop operations
 _generation_id = 0  # Incremented on each start - stale MJPEG generators exit when this changes
 
 
-def _clear_other_controllers():
-    """Clear other controllers' global managers to prevent stale references after nuke."""
+def _stop_other_features():
+    """Stop other features' detector threads (cameras stay in pool)."""
     try:
         from app.controllers import blindspot_controller
         if blindspot_controller.camera_manager is not None:
+            blindspot_controller._generation_id += 1
+            blindspot_controller.camera_manager.stop()
             blindspot_controller.camera_manager = None
     except Exception:
         pass
     try:
         from app.controllers import dms_controller
         if dms_controller.dms_manager is not None:
+            dms_controller._generation_id += 1
+            dms_controller.dms_manager.stop()
             dms_controller.dms_manager = None
     except Exception:
         pass
 
 
-def initialize_cameras(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
-    """Initialize the dual camera manager with optional single camera mode"""
-    global camera_manager
-    if camera_manager is None:
-        camera_manager = DualCameraManager(top_cam_id, bottom_cam_id, camera_mode)
-    return camera_manager
-
-
 def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
-    """Start the pothole detection with single or dual camera mode"""
+    """Start the pothole detection with camera pool (near-instant switching)"""
     global camera_manager, video_manager, _generation_id
     
     # Prevent concurrent start/stop operations with timeout
@@ -47,135 +44,91 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
     try:
         print(f"🚀 Starting pothole detection - camera_mode: {camera_mode}")
         
-        # CRITICAL: Load the detector model FIRST before creating camera manager
+        # Load the detector model (singleton, fast if already loaded)
         from flask import current_app
         from app.services.pothole_detector import get_global_detector
         model_path = current_app.config.get('MODEL_PATH')
         if model_path:
-            print(f"   Loading pothole detection model...")
             get_global_detector(model_path)
         
-        # ⚡ FAST SWITCH: Nuke ALL other services (blindspot, dms) so camera lock is free
-        from app.services.camera_manager import nuke_all_services, register_active_service, unregister_service
-        nuke_all_services(except_service='pothole')
+        # Stop other features' threads (cameras stay in pool)
+        _stop_other_features()
         
-        # Also clear other controllers' globals to prevent stale references
-        _clear_other_controllers()
-        
-        # === SELF-HEALING: Nuke our own previous session ===
+        # Stop our own previous session (threads only in pool mode)
         if camera_manager is not None:
-            print("🔄 Self-healing: Nuking previous pothole session...")
-            _generation_id += 1  # Kill lingering MJPEG generators immediately
-            from app.services.camera_manager import force_nuke_manager
-            force_nuke_manager(camera_manager, 'pothole')
+            _generation_id += 1
+            camera_manager.stop()
             camera_manager = None
         
         if video_manager is not None:
-            from app.services.camera_manager import force_nuke_manager
-            force_nuke_manager(video_manager, 'pothole')
+            try:
+                video_manager.stop()
+            except Exception:
+                pass
             video_manager = None
         
-        unregister_service('pothole')
+        # Get cameras from the persistent pool (opens on first call, instant after)
+        from app.services.camera_pool import get_camera
+        top_tcam = get_camera('pothole_top', top_cam_id)
+        bottom_tcam = get_camera('pothole_bottom', bottom_cam_id)
         
-        # V4L2 settle time — reduced for fast switching (kernel needs brief pause)
-        time.sleep(0.1)
+        if top_tcam is None and bottom_tcam is None:
+            print("❌ Failed to get any cameras from pool")
+            return {'status': 'error', 'message': 'Failed to open cameras'}, 500
         
-        manager = initialize_cameras(top_cam_id, bottom_cam_id, camera_mode)
+        # Create manager and inject pool cameras (no camera open needed)
+        manager = DualCameraManager(top_cam_id, bottom_cam_id, camera_mode)
+        manager.set_cameras(top_tcam, bottom_tcam)
+        camera_manager = manager
         
-        # Run start() in a thread with timeout to prevent _operation_lock from being held forever
-        # if _open_cameras() hangs (e.g., old unreleased cap still holds V4L2 device)
-        start_result = [False]
-        start_error = [None]
-        def _do_start():
-            try:
-                start_result[0] = manager.start()
-            except Exception as e:
-                start_error[0] = e
-        
-        start_thread = threading.Thread(target=_do_start, daemon=True)
-        start_thread.start()
-        start_thread.join(timeout=10.0)  # 10s max for camera open
-        
-        if start_thread.is_alive():
-            print("❌ Camera start timed out (V4L2 device may be stuck)")
-            try:
-                manager.is_running = False
-                manager._stop_event.set()
-            except:
-                pass
-            camera_manager = None
-            return {'status': 'error', 'message': 'Camera start timed out - please try again'}, 500
-        
-        if start_error[0]:
-            raise start_error[0]
-        
-        if start_result[0]:
-            _generation_id += 1  # Invalidate stale MJPEG generators
-            register_active_service('pothole', camera_manager)
+        # Start detector threads (near-instant, cameras already open)
+        if manager.start():
+            _generation_id += 1
             print(f"✓ Pothole detection started in {camera_mode} mode")
             return {'status': 'success', 'message': f'Detection started in {camera_mode} mode'}
         else:
             camera_manager = None
-            unregister_service('pothole')
             print("❌ Failed to start stream")
             return {'status': 'error', 'message': 'Failed to start stream'}, 500
     except Exception as e:
         print(f"❌ Error in start_detection: {e}")
         camera_manager = None
-        unregister_service('pothole')
         return {'status': 'error', 'message': str(e)}, 500
     finally:
         _operation_lock.release()
 
 
 def stop_detection():
-    """Stop the pothole detection stream and reset manager for clean restart"""
+    """Stop the pothole detection (threads only, cameras stay in pool)"""
     global camera_manager, video_manager, _generation_id
-    import gc
-    import torch
-    from app.services.camera_manager import unregister_service
     
     # Kill MJPEG generators immediately so Flask threads free up
     _generation_id += 1
     
     print("🛑 Stopping pothole detection...")
     
-    # Unregister from service registry immediately
-    unregister_service('pothole')
-    
     # Prevent concurrent start/stop operations with timeout
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
-        print("⚠️ Could not acquire lock for stop, nuking...")
-        from app.services.camera_manager import force_nuke_manager
-        for mgr in [camera_manager, video_manager]:
-            if mgr is not None:
-                force_nuke_manager(mgr, 'pothole')
-        camera_manager = None
-        video_manager = None
+        print("⚠️ Could not acquire lock for stop, forcing...")
+        if camera_manager is not None:
+            try:
+                camera_manager.stop()
+            except Exception:
+                pass
+            camera_manager = None
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
-        from app.services.camera_manager import force_nuke_manager
-        
-        # Nuke dual camera manager (non-blocking)
         if camera_manager is not None:
-            print("   Nuking dual camera manager...")
-            force_nuke_manager(camera_manager, 'pothole')
+            camera_manager.stop()  # Pool mode: only stops threads
             camera_manager = None
         
-        # Nuke old single camera manager (backward compatibility)
         if video_manager is not None:
-            print("   Nuking single camera manager...")
-            force_nuke_manager(video_manager, 'pothole')
+            try:
+                video_manager.stop()
+            except Exception:
+                pass
             video_manager = None
-        
-        # NOTE: Do NOT unload the model here - it's cached as a singleton.
-        # Reloading the UNet model takes 5-10s on Jetson and kills view-switch speed.
-        # Model stays in memory for fast restart; freed on app shutdown.
-        
-        # JETSON: Clear CUDA cache if available
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
         
         gc.collect()
         

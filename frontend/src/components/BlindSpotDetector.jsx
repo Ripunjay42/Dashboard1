@@ -15,6 +15,7 @@ const BlindSpotDetector = ({ onBack }) => {
   const hasStartedRef = useRef(false);
   const isMountedRef = useRef(true);
   const isSwitchingRef = useRef(false);
+  const startAbortRef = useRef(null);  // AbortController for pending /start fetch
 
   // ─── WebSocket frame streams ───
   const leftWsActive = isActive && (viewMode === 'left' || viewMode === 'both');
@@ -39,6 +40,11 @@ const BlindSpotDetector = ({ onBack }) => {
     
     return () => {
       isMountedRef.current = false;
+      // Abort any pending /start request so it doesn't race with the next feature
+      if (startAbortRef.current) {
+        startAbortRef.current.abort();
+        startAbortRef.current = null;
+      }
       fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
     };
   }, []);
@@ -49,8 +55,13 @@ const BlindSpotDetector = ({ onBack }) => {
     try {
       setLoadingMessage('Starting blind spot detection...');
       
+      // Abort any previous pending start request
+      if (startAbortRef.current) {
+        startAbortRef.current.abort();
+      }
       // 15s timeout: self-healing cleanup (~1s) + camera open (up to 10s)
       const controller = new AbortController();
+      startAbortRef.current = controller;
       const timeout = setTimeout(() => controller.abort(), 15000);
       
       // Pass camera mode to backend

@@ -1,6 +1,7 @@
 from flask import Response, jsonify
 from app.services.dms_detector import DMSStreamManager
 import threading
+import gc
 
 # Global DMS stream manager instance
 dms_manager = None
@@ -8,120 +9,103 @@ _operation_lock = threading.Lock()  # Prevent concurrent start/stop operations
 _generation_id = 0  # Incremented on each start - stale MJPEG generators exit when this changes
 
 
-def _clear_other_controllers():
-    """Clear other controllers' global managers to prevent stale references after nuke."""
+def _stop_other_features():
+    """Stop other features' detector threads (cameras stay in pool)."""
     try:
         from app.controllers import pothole_controller
         if pothole_controller.camera_manager is not None:
+            pothole_controller._generation_id += 1
+            pothole_controller.camera_manager.stop()
             pothole_controller.camera_manager = None
         if pothole_controller.video_manager is not None:
+            try:
+                pothole_controller.video_manager.stop()
+            except Exception:
+                pass
             pothole_controller.video_manager = None
     except Exception:
         pass
     try:
         from app.controllers import blindspot_controller
         if blindspot_controller.camera_manager is not None:
+            blindspot_controller._generation_id += 1
+            blindspot_controller.camera_manager.stop()
             blindspot_controller.camera_manager = None
     except Exception:
         pass
 
 
-def initialize_stream(camera_id):
-    """Initialize the DMS stream manager"""
-    global dms_manager
-    if dms_manager is None:
-        dms_manager = DMSStreamManager(camera_id)
-    return dms_manager
-
-
 def start_detection(camera_id):
-    """Start the DMS detection stream"""
+    """Start the DMS detection with camera pool (near-instant switching)"""
     global dms_manager, _generation_id
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
-        return {'status': 'error', 'message': 'Operation in progress (cleanup taking longer than expected). Please retry in a few seconds.'}, 409
+        return {'status': 'error', 'message': 'Operation in progress. Please retry in a few seconds.'}, 409
     
     try:
-        import time
-        from app.services.camera_manager import nuke_all_services, register_active_service, unregister_service
+        # Stop other features' threads (cameras stay in pool)
+        _stop_other_features()
         
-        # ⚡ FAST SWITCH: Nuke ALL other services (pothole, blindspot) so camera lock is free
-        nuke_all_services(except_service='dms')
-        
-        # Also clear other controllers' globals to prevent stale references
-        _clear_other_controllers()
-        
-        # === SELF-HEALING: Nuke our own previous session ===
+        # Stop our own previous session (threads only in pool mode)
         if dms_manager is not None:
-            print("🔄 Self-healing: Nuking previous DMS session...")
-            _generation_id += 1  # Kill lingering MJPEG generators immediately
-            from app.services.camera_manager import force_nuke_manager
-            force_nuke_manager(dms_manager, 'dms')
+            _generation_id += 1
+            dms_manager.stop()
             dms_manager = None
-            print("✓ Previous DMS session nuked")
         
-        unregister_service('dms')
+        # Get camera from the persistent pool (opens on first call, instant after)
+        from app.services.camera_pool import get_camera
+        tcam = get_camera('dms', camera_id)
         
-        # V4L2 settle time — reduced for fast switching
-        time.sleep(0.1)
+        if tcam is None:
+            print("❌ Failed to get DMS camera from pool")
+            return {'status': 'error', 'message': 'Failed to open camera'}, 500
         
-        manager = initialize_stream(camera_id)
+        # Create manager and inject pool camera (no camera open needed)
+        manager = DMSStreamManager(camera_id)
+        manager.set_camera(tcam)
+        dms_manager = manager
         
+        # Start detector threads (near-instant, camera already open)
         if manager.start():
-            _generation_id += 1  # Invalidate stale MJPEG generators
-            register_active_service('dms', dms_manager)
+            _generation_id += 1
             return {'status': 'success', 'message': 'DMS detection started'}
         else:
             dms_manager = None
-            unregister_service('dms')
-            return {'status': 'error', 'message': 'Failed to open camera'}, 500
+            return {'status': 'error', 'message': 'Failed to start DMS detection'}, 500
     except Exception as e:
         dms_manager = None
-        unregister_service('dms')
         return {'status': 'error', 'message': str(e)}, 500
     finally:
         _operation_lock.release()
 
 
 def stop_detection():
-    """Stop the DMS detection stream and reset manager for clean restart"""
+    """Stop the DMS detection (threads only, cameras stay in pool)"""
     global dms_manager, _generation_id
-    import gc
-    import torch
-    from app.services.camera_manager import unregister_service
     
     # Kill MJPEG generators immediately so Flask threads free up
     _generation_id += 1
     
-    # Unregister from service registry immediately
-    unregister_service('dms')
-    
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
         if dms_manager is not None:
-            print("⚠️ CLEANUP: Lock busy, nuking DMS manager...")
-            from app.services.camera_manager import force_nuke_manager
-            force_nuke_manager(dms_manager, 'dms')
+            try:
+                dms_manager.stop()
+            except Exception:
+                pass
             dms_manager = None
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
         if dms_manager is not None:
-            print("🧹 CLEANUP: Nuking DMS detection...")
-            from app.services.camera_manager import force_nuke_manager
-            force_nuke_manager(dms_manager, 'dms')
+            dms_manager.stop()  # Pool mode: only stops threads
             dms_manager = None
-            
-            # JETSON: Clear CUDA cache if available
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            
-            gc.collect()
-            
-            print("✅ CLEANUP: DMS cleanup complete")
-            return {'status': 'success', 'message': 'Detection stopped'}
-        return {'status': 'success', 'message': 'Detection was not running'}
+        
+        gc.collect()
+        
+        print("✅ DMS cleanup complete")
+        return {'status': 'success', 'message': 'Detection stopped'}
     finally:
         _operation_lock.release()
 
