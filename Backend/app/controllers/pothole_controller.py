@@ -1,8 +1,10 @@
 from flask import Response, jsonify
 from app.services.pothole_detector import VideoStreamManager, DualCameraManager
 import threading
+import traceback
 import time
 import gc
+import sys
 
 # Global video stream manager instance (for backward compatibility with single camera)
 video_manager = None
@@ -13,23 +15,37 @@ _generation_id = 0  # Incremented on each start - stale MJPEG generators exit wh
 
 
 def _stop_other_features():
-    """Stop other features' detector threads (cameras stay in pool)."""
+    """
+    Stop other features' detector threads (cameras stay in pool).
+    Thread-safe: captures references before calling stop, handles concurrent access.
+    """
+    # Stop blindspot
     try:
         from app.controllers import blindspot_controller
-        if blindspot_controller.camera_manager is not None:
+        mgr = blindspot_controller.camera_manager
+        if mgr is not None:
             blindspot_controller._generation_id += 1
-            blindspot_controller.camera_manager.stop()
-            blindspot_controller.camera_manager = None
-    except Exception:
-        pass
+            blindspot_controller.camera_manager = None  # Clear reference FIRST
+            try:
+                mgr.stop()
+            except Exception as e:
+                print(f"⚠️ Error stopping blindspot during switch: {e}")
+    except Exception as e:
+        print(f"⚠️ Error in _stop_other_features (blindspot): {e}")
+
+    # Stop DMS
     try:
         from app.controllers import dms_controller
-        if dms_controller.dms_manager is not None:
+        mgr = dms_controller.dms_manager
+        if mgr is not None:
             dms_controller._generation_id += 1
-            dms_controller.dms_manager.stop()
-            dms_controller.dms_manager = None
-    except Exception:
-        pass
+            dms_controller.dms_manager = None  # Clear reference FIRST
+            try:
+                mgr.stop()
+            except Exception as e:
+                print(f"⚠️ Error stopping DMS during switch: {e}")
+    except Exception as e:
+        print(f"⚠️ Error in _stop_other_features (dms): {e}")
 
 
 def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
@@ -43,13 +59,21 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
     
     try:
         print(f"🚀 Starting pothole detection - camera_mode: {camera_mode}")
+        sys.stdout.flush()
         
         # Load the detector model (singleton, fast if already loaded)
-        from flask import current_app
-        from app.services.pothole_detector import get_global_detector
-        model_path = current_app.config.get('MODEL_PATH')
-        if model_path:
-            get_global_detector(model_path)
+        try:
+            from flask import current_app
+            from app.services.pothole_detector import get_global_detector
+            model_path = current_app.config.get('MODEL_PATH')
+            if model_path:
+                get_global_detector(model_path)
+            print("   ✓ Pothole detector ready")
+            sys.stdout.flush()
+        except Exception as e:
+            print(f"❌ Failed to load pothole detector: {e}\n{traceback.format_exc()}")
+            sys.stdout.flush()
+            return {'status': 'error', 'message': f'Failed to load detection model: {str(e)}'}, 500
         
         # Stop other features' threads (cameras stay in pool)
         _stop_other_features()
@@ -57,20 +81,33 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
         # Stop our own previous session (threads only in pool mode)
         if camera_manager is not None:
             _generation_id += 1
-            camera_manager.stop()
+            old_mgr = camera_manager
             camera_manager = None
-        
-        if video_manager is not None:
             try:
-                video_manager.stop()
+                old_mgr.stop()
             except Exception:
                 pass
+        
+        if video_manager is not None:
+            old_vmgr = video_manager
             video_manager = None
+            try:
+                old_vmgr.stop()
+            except Exception:
+                pass
         
         # Get cameras from the persistent pool (opens on first call, instant after)
-        from app.services.camera_pool import get_camera
-        top_tcam = get_camera('pothole_top', top_cam_id)
-        bottom_tcam = get_camera('pothole_bottom', bottom_cam_id)
+        try:
+            from app.services.camera_pool import get_camera
+            top_tcam = get_camera('pothole_top', top_cam_id)
+            bottom_tcam = get_camera('pothole_bottom', bottom_cam_id)
+            print(f"   Camera pool: top={'OK' if top_tcam else 'NONE'}, "
+                  f"bottom={'OK' if bottom_tcam else 'NONE'}")
+            sys.stdout.flush()
+        except Exception as e:
+            print(f"❌ Camera pool error: {e}\n{traceback.format_exc()}")
+            sys.stdout.flush()
+            return {'status': 'error', 'message': f'Camera pool error: {str(e)}'}, 500
         
         if top_tcam is None and bottom_tcam is None:
             print("❌ Failed to get any cameras from pool")
@@ -84,18 +121,24 @@ def start_detection(top_cam_id=0, bottom_cam_id=2, camera_mode='top'):
         # Start detector threads (near-instant, cameras already open)
         if manager.start():
             _generation_id += 1
-            print(f"✓ Pothole detection started in {camera_mode} mode")
+            print(f"✅ Pothole detection started in {camera_mode} mode")
+            sys.stdout.flush()
             return {'status': 'success', 'message': f'Detection started in {camera_mode} mode'}
         else:
             camera_manager = None
             print("❌ Failed to start stream")
+            sys.stdout.flush()
             return {'status': 'error', 'message': 'Failed to start stream'}, 500
     except Exception as e:
-        print(f"❌ Error in start_detection: {e}")
+        print(f"❌ Error in start_detection: {e}\n{traceback.format_exc()}")
+        sys.stdout.flush()
         camera_manager = None
         return {'status': 'error', 'message': str(e)}, 500
     finally:
-        _operation_lock.release()
+        try:
+            _operation_lock.release()
+        except RuntimeError:
+            pass
 
 
 def stop_detection():
@@ -110,25 +153,31 @@ def stop_detection():
     # Prevent concurrent start/stop operations with timeout
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
         print("⚠️ Could not acquire lock for stop, forcing...")
-        if camera_manager is not None:
+        mgr = camera_manager
+        if mgr is not None:
+            camera_manager = None
             try:
-                camera_manager.stop()
+                mgr.stop()
             except Exception:
                 pass
-            camera_manager = None
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
-        if camera_manager is not None:
-            camera_manager.stop()  # Pool mode: only stops threads
-            camera_manager = None
-        
-        if video_manager is not None:
+        mgr = camera_manager
+        if mgr is not None:
+            camera_manager = None  # Clear reference FIRST
             try:
-                video_manager.stop()
+                mgr.stop()  # Pool mode: only stops threads
+            except Exception as e:
+                print(f"⚠️ Error during pothole stop: {e}")
+        
+        vmgr = video_manager
+        if vmgr is not None:
+            video_manager = None
+            try:
+                vmgr.stop()
             except Exception:
                 pass
-            video_manager = None
         
         gc.collect()
         
@@ -136,9 +185,14 @@ def stop_detection():
         return {'status': 'success', 'message': 'Detection stopped'}
     except Exception as e:
         print(f"❌ Error in stop_detection: {e}")
-        return {'status': 'error', 'message': str(e)}, 500
+        camera_manager = None
+        video_manager = None
+        return {'status': 'success', 'message': 'Stop completed with cleanup'}
     finally:
-        _operation_lock.release()
+        try:
+            _operation_lock.release()
+        except RuntimeError:
+            pass
 
 
 def get_stream_status():

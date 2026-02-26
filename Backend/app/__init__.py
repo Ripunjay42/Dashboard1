@@ -1,8 +1,9 @@
-from flask import Flask
+from flask import Flask, jsonify
 from flask_cors import CORS
 from flask_socketio import SocketIO
 from app.config import Config
 import os
+import traceback
 
 # Global SocketIO instance — importable by services for real-time frame/status push
 socketio = SocketIO()
@@ -18,6 +19,33 @@ def create_app():
     
     # Enable CORS
     CORS(app)
+    
+    # ─── Global Error Handlers ───
+    # CRITICAL: Catch ALL unhandled exceptions and return proper JSON responses.
+    # Without this, Flask-SocketIO's threading WSGI middleware can fail to return
+    # a valid WSGI response, causing werkzeug "write() before start_response" errors.
+    @app.errorhandler(Exception)
+    def handle_exception(e):
+        """Catch-all error handler — ensures a valid HTTP response is ALWAYS returned."""
+        tb = traceback.format_exc()
+        print(f"❌ Unhandled exception: {e}\n{tb}")
+        return jsonify({
+            'status': 'error',
+            'message': f'Internal server error: {str(e)}'
+        }), 500
+
+    @app.errorhandler(500)
+    def handle_500(e):
+        """Handle 500 errors explicitly with JSON response."""
+        print(f"❌ 500 error: {e}")
+        return jsonify({
+            'status': 'error',
+            'message': 'Internal server error'
+        }), 500
+
+    @app.errorhandler(404)
+    def handle_404(e):
+        return jsonify({'status': 'error', 'message': 'Not found'}), 404
     
     # ─── Initialize Flask-SocketIO ───
     # async_mode='threading' for compatibility with existing threading.Thread workers.

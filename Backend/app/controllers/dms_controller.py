@@ -1,7 +1,9 @@
 from flask import Response, jsonify
 from app.services.dms_detector import DMSStreamManager
 import threading
+import traceback
 import gc
+import sys
 
 # Global DMS stream manager instance
 dms_manager = None
@@ -10,37 +12,56 @@ _generation_id = 0  # Incremented on each start - stale MJPEG generators exit wh
 
 
 def _stop_other_features():
-    """Stop other features' detector threads (cameras stay in pool)."""
+    """
+    Stop other features' detector threads (cameras stay in pool).
+    Thread-safe: captures references before calling stop, handles concurrent access.
+    """
+    # Stop pothole
     try:
         from app.controllers import pothole_controller
-        if pothole_controller.camera_manager is not None:
+        mgr = pothole_controller.camera_manager
+        if mgr is not None:
             pothole_controller._generation_id += 1
-            pothole_controller.camera_manager.stop()
-            pothole_controller.camera_manager = None
-        if pothole_controller.video_manager is not None:
+            pothole_controller.camera_manager = None  # Clear reference FIRST
             try:
-                pothole_controller.video_manager.stop()
+                mgr.stop()
+            except Exception as e:
+                print(f"⚠️ Error stopping pothole during switch: {e}")
+        vmgr = pothole_controller.video_manager
+        if vmgr is not None:
+            pothole_controller.video_manager = None
+            try:
+                vmgr.stop()
             except Exception:
                 pass
-            pothole_controller.video_manager = None
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"⚠️ Error in _stop_other_features (pothole): {e}")
+
+    # Stop blindspot
     try:
         from app.controllers import blindspot_controller
-        if blindspot_controller.camera_manager is not None:
+        mgr = blindspot_controller.camera_manager
+        if mgr is not None:
             blindspot_controller._generation_id += 1
-            blindspot_controller.camera_manager.stop()
-            blindspot_controller.camera_manager = None
-    except Exception:
-        pass
+            blindspot_controller.camera_manager = None  # Clear reference FIRST
+            try:
+                mgr.stop()
+            except Exception as e:
+                print(f"⚠️ Error stopping blindspot during switch: {e}")
+    except Exception as e:
+        print(f"⚠️ Error in _stop_other_features (blindspot): {e}")
 
 
 def start_detection(camera_id):
     """Start the DMS detection with camera pool (near-instant switching)"""
     global dms_manager, _generation_id
     
+    print(f"🚀 Starting DMS detection - camera_id: {camera_id}")
+    sys.stdout.flush()
+    
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
+        print("⚠️ DMS start: could not acquire operation lock")
         return {'status': 'error', 'message': 'Operation in progress. Please retry in a few seconds.'}, 409
     
     try:
@@ -50,12 +71,23 @@ def start_detection(camera_id):
         # Stop our own previous session (threads only in pool mode)
         if dms_manager is not None:
             _generation_id += 1
-            dms_manager.stop()
+            old_mgr = dms_manager
             dms_manager = None
+            try:
+                old_mgr.stop()
+            except Exception:
+                pass
         
         # Get camera from the persistent pool (opens on first call, instant after)
-        from app.services.camera_pool import get_camera
-        tcam = get_camera('dms', camera_id)
+        try:
+            from app.services.camera_pool import get_camera
+            tcam = get_camera('dms', camera_id)
+            print(f"   Camera pool: dms={'OK' if tcam else 'NONE'}")
+            sys.stdout.flush()
+        except Exception as e:
+            print(f"❌ Camera pool error: {e}\n{traceback.format_exc()}")
+            sys.stdout.flush()
+            return {'status': 'error', 'message': f'Camera pool error: {str(e)}'}, 500
         
         if tcam is None:
             print("❌ Failed to get DMS camera from pool")
@@ -69,15 +101,24 @@ def start_detection(camera_id):
         # Start detector threads (near-instant, camera already open)
         if manager.start():
             _generation_id += 1
+            print("✅ DMS detection started successfully")
+            sys.stdout.flush()
             return {'status': 'success', 'message': 'DMS detection started'}
         else:
             dms_manager = None
+            print("❌ DMS manager.start() returned False")
+            sys.stdout.flush()
             return {'status': 'error', 'message': 'Failed to start DMS detection'}, 500
     except Exception as e:
         dms_manager = None
+        print(f"❌ DMS start_detection exception: {e}\n{traceback.format_exc()}")
+        sys.stdout.flush()
         return {'status': 'error', 'message': str(e)}, 500
     finally:
-        _operation_lock.release()
+        try:
+            _operation_lock.release()
+        except RuntimeError:
+            pass
 
 
 def stop_detection():
@@ -89,25 +130,37 @@ def stop_detection():
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
-        if dms_manager is not None:
+        mgr = dms_manager
+        if mgr is not None:
+            dms_manager = None
             try:
-                dms_manager.stop()
+                mgr.stop()
             except Exception:
                 pass
-            dms_manager = None
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
-        if dms_manager is not None:
-            dms_manager.stop()  # Pool mode: only stops threads
-            dms_manager = None
+        mgr = dms_manager
+        if mgr is not None:
+            dms_manager = None  # Clear reference FIRST
+            try:
+                mgr.stop()  # Pool mode: only stops threads
+            except Exception as e:
+                print(f"⚠️ Error during DMS stop: {e}")
         
         gc.collect()
         
         print("✅ DMS cleanup complete")
         return {'status': 'success', 'message': 'Detection stopped'}
+    except Exception as e:
+        print(f"❌ Error in DMS stop_detection: {e}")
+        dms_manager = None
+        return {'status': 'success', 'message': 'Stop completed with cleanup'}
     finally:
-        _operation_lock.release()
+        try:
+            _operation_lock.release()
+        except RuntimeError:
+            pass
 
 
 def get_stream_status():

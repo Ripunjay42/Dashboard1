@@ -45,7 +45,9 @@ const BlindSpotDetector = ({ onBack }) => {
         startAbortRef.current.abort();
         startAbortRef.current = null;
       }
-      fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
+      // NOTE: Do NOT send /stop here — the Dashboard's handleFeatureClick already
+      // awaits stopActiveFeature() before switching. Sending another stop from
+      // unmount creates a race condition (3x concurrent stop + start = 500 errors).
     };
   }, []);
 

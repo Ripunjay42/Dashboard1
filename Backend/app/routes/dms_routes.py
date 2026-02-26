@@ -1,5 +1,6 @@
 from flask import Blueprint, jsonify, request, current_app
 from app.controllers import dms_controller
+import traceback
 
 dms_bp = Blueprint('dms', __name__)
 
@@ -12,36 +13,48 @@ def preload_model():
         get_global_detector()
         return jsonify({'status': 'success', 'message': 'DMS model preloaded'})
     except Exception as e:
+        print(f"\u274c DMS preload error: {e}\n{traceback.format_exc()}")
         return jsonify({'status': 'error', 'message': str(e)}), 500
 
 
 @dms_bp.route('/start', methods=['POST'])
 def start_detection():
     """Start DMS detection"""
-    # Use resolved camera ID (auto-detected from device identity on Jetson)
-    from app.services.camera_resolver import resolve_camera_id
-    camera_id = resolve_camera_id('dms', current_app.config.get('DMS_CAMERA_ID', 8))
-    
-    result = dms_controller.start_detection(camera_id)
-    if isinstance(result, tuple):
-        return jsonify(result[0]), result[1]
-    return jsonify(result)
+    try:
+        # Use resolved camera ID (auto-detected from device identity on Jetson)
+        from app.services.camera_resolver import resolve_camera_id
+        camera_id = resolve_camera_id('dms', current_app.config.get('DMS_CAMERA_ID', 8))
+        
+        result = dms_controller.start_detection(camera_id)
+        if isinstance(result, tuple):
+            return jsonify(result[0]), result[1]
+        return jsonify(result)
+    except Exception as e:
+        print(f"\u274c DMS start route error: {e}\n{traceback.format_exc()}")
+        return jsonify({'status': 'error', 'message': f'Failed to start: {str(e)}'}), 500
 
 
 @dms_bp.route('/stop', methods=['POST'])
 def stop_detection():
     """Stop DMS detection"""
-    result = dms_controller.stop_detection()
-    if isinstance(result, tuple):
-        return jsonify(result[0]), result[1]
-    return jsonify(result)
+    try:
+        result = dms_controller.stop_detection()
+        if isinstance(result, tuple):
+            return jsonify(result[0]), result[1]
+        return jsonify(result)
+    except Exception as e:
+        print(f"\u274c DMS stop route error: {e}")
+        return jsonify({'status': 'success', 'message': 'Stop completed with cleanup'})
 
 
 @dms_bp.route('/status', methods=['GET'])
 def get_status():
     """Get DMS detection status"""
-    result = dms_controller.get_stream_status()
-    return jsonify(result)
+    try:
+        result = dms_controller.get_stream_status()
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({'status': 'inactive', 'running': False, 'is_drowsy': False, 'is_yawning': False, 'ear_value': 0.0, 'yawn_value': 0.0})
 
 
 @dms_bp.route('/video_feed', methods=['GET'])

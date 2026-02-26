@@ -1,7 +1,9 @@
 from flask import Response, jsonify
 from app.services.blindspot_detector import DualCameraManager
 import threading
+import traceback
 import gc
+import sys
 
 # Global dual camera manager instance
 camera_manager = None
@@ -10,43 +12,70 @@ _generation_id = 0  # Incremented on each start - stale MJPEG stream generators 
 
 
 def _stop_other_features():
-    """Stop other features' detector threads (cameras stay in pool)."""
+    """
+    Stop other features' detector threads (cameras stay in pool).
+    Thread-safe: captures references before calling stop, handles concurrent access.
+    """
+    # Stop pothole
     try:
         from app.controllers import pothole_controller
-        if pothole_controller.camera_manager is not None:
+        mgr = pothole_controller.camera_manager
+        if mgr is not None:
             pothole_controller._generation_id += 1
-            pothole_controller.camera_manager.stop()
-            pothole_controller.camera_manager = None
-        if pothole_controller.video_manager is not None:
+            pothole_controller.camera_manager = None  # Clear reference FIRST to prevent double-stop
             try:
-                pothole_controller.video_manager.stop()
+                mgr.stop()
+            except Exception as e:
+                print(f"⚠️ Error stopping pothole during switch: {e}")
+        vmgr = pothole_controller.video_manager
+        if vmgr is not None:
+            pothole_controller.video_manager = None
+            try:
+                vmgr.stop()
             except Exception:
                 pass
-            pothole_controller.video_manager = None
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"⚠️ Error in _stop_other_features (pothole): {e}")
+
+    # Stop DMS
     try:
         from app.controllers import dms_controller
-        if dms_controller.dms_manager is not None:
+        mgr = dms_controller.dms_manager
+        if mgr is not None:
             dms_controller._generation_id += 1
-            dms_controller.dms_manager.stop()
-            dms_controller.dms_manager = None
-    except Exception:
-        pass
+            dms_controller.dms_manager = None  # Clear reference FIRST
+            try:
+                mgr.stop()
+            except Exception as e:
+                print(f"⚠️ Error stopping DMS during switch: {e}")
+    except Exception as e:
+        print(f"⚠️ Error in _stop_other_features (dms): {e}")
 
 
 def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
     """Start the blind spot detection with camera pool (near-instant switching)"""
     global camera_manager, _generation_id
     
+    print(f"🚀 Starting blindspot detection - camera_mode: {camera_mode}, "
+          f"left={left_cam_id}, right={right_cam_id}")
+    sys.stdout.flush()
+    
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
+        print("⚠️ Blindspot start: could not acquire operation lock")
         return {'status': 'error', 'message': 'Operation in progress. Please retry in a few seconds.'}, 409
     
     try:
         # Load detector model (singleton, fast if already loaded)
-        from app.services.blindspot_detector import get_global_detector
-        get_global_detector()
+        try:
+            from app.services.blindspot_detector import get_global_detector
+            get_global_detector()
+            print("   ✓ Blindspot detector ready")
+            sys.stdout.flush()
+        except Exception as e:
+            print(f"❌ Failed to load blindspot detector: {e}\n{traceback.format_exc()}")
+            sys.stdout.flush()
+            return {'status': 'error', 'message': f'Failed to load detection model: {str(e)}'}, 500
         
         # Stop other features' threads (cameras stay in pool)
         _stop_other_features()
@@ -54,13 +83,25 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
         # Stop our own previous session (threads only in pool mode)
         if camera_manager is not None:
             _generation_id += 1
-            camera_manager.stop()
+            old_mgr = camera_manager
             camera_manager = None
+            try:
+                old_mgr.stop()
+            except Exception:
+                pass
         
         # Get cameras from the persistent pool (opens on first call, instant after)
-        from app.services.camera_pool import get_camera
-        left_tcam = get_camera('blindspot_left', left_cam_id)
-        right_tcam = get_camera('blindspot_right', right_cam_id)
+        try:
+            from app.services.camera_pool import get_camera
+            left_tcam = get_camera('blindspot_left', left_cam_id)
+            right_tcam = get_camera('blindspot_right', right_cam_id)
+            print(f"   Camera pool: left={'OK' if left_tcam else 'NONE'}, "
+                  f"right={'OK' if right_tcam else 'NONE'}")
+            sys.stdout.flush()
+        except Exception as e:
+            print(f"❌ Camera pool error: {e}\n{traceback.format_exc()}")
+            sys.stdout.flush()
+            return {'status': 'error', 'message': f'Camera pool error: {str(e)}'}, 500
         
         if left_tcam is None and right_tcam is None:
             print("❌ Failed to get any cameras from pool")
@@ -74,15 +115,24 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
         # Start detector threads (near-instant, cameras already open)
         if manager.start():
             _generation_id += 1
+            print("✅ Blindspot detection started successfully")
+            sys.stdout.flush()
             return {'status': 'success', 'message': 'Detection started'}
         else:
             camera_manager = None
+            print("❌ Blindspot manager.start() returned False")
+            sys.stdout.flush()
             return {'status': 'error', 'message': 'Failed to start detection'}, 500
     except Exception as e:
         camera_manager = None
+        print(f"❌ Blindspot start_detection exception: {e}\n{traceback.format_exc()}")
+        sys.stdout.flush()
         return {'status': 'error', 'message': str(e)}, 500
     finally:
-        _operation_lock.release()
+        try:
+            _operation_lock.release()
+        except RuntimeError:
+            pass  # Lock wasn't held (shouldn't happen)
 
 
 def stop_detection():
@@ -94,25 +144,38 @@ def stop_detection():
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
-        if camera_manager is not None:
+        # Force stop even without lock (safety net)
+        mgr = camera_manager
+        if mgr is not None:
+            camera_manager = None
             try:
-                camera_manager.stop()
+                mgr.stop()
             except Exception:
                 pass
-            camera_manager = None
         return {'status': 'success', 'message': 'Stop operation in progress'}
     
     try:
-        if camera_manager is not None:
-            camera_manager.stop()  # Pool mode: only stops threads
-            camera_manager = None
+        mgr = camera_manager
+        if mgr is not None:
+            camera_manager = None  # Clear reference FIRST to prevent double-stop
+            try:
+                mgr.stop()  # Pool mode: only stops threads
+            except Exception as e:
+                print(f"⚠️ Error during blindspot stop: {e}")
         
         gc.collect()
         
         print("✅ Blindspot cleanup complete")
         return {'status': 'success', 'message': 'Detection stopped'}
+    except Exception as e:
+        print(f"❌ Error in blindspot stop_detection: {e}")
+        camera_manager = None
+        return {'status': 'success', 'message': 'Stop completed with cleanup'}
     finally:
-        _operation_lock.release()
+        try:
+            _operation_lock.release()
+        except RuntimeError:
+            pass
 
 
 def get_stream_status():

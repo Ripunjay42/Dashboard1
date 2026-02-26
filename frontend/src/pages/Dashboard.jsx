@@ -262,8 +262,10 @@ const Dashboard = ({ onSelectUseCase }) => {
   }, [useMqtt]);
 
   // Stop active feature before switching to a new one
-  const stopActiveFeature = (currentFeature) => {
-    // Fire-and-forget stop request — backend /start handles cross-service cleanup
+  const stopActiveFeature = async (currentFeature) => {
+    // Send a single stop request and AWAIT it to complete before switching.
+    // The backend /start endpoint also handles cross-service cleanup,
+    // but we await stop here to avoid race conditions with concurrent stop/start.
     const API_BASE = 'http://localhost:5000/api';
     const endpoints = {
       pothole: `${API_BASE}/pothole/stop`,
@@ -272,8 +274,15 @@ const Dashboard = ({ onSelectUseCase }) => {
     };
     const url = endpoints[currentFeature];
     if (url) {
-      fetch(url, { method: 'POST' }).catch(() => {});
-      console.log(`⚡ Fire-and-forget stop: ${currentFeature}`);
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 3000); // 3s timeout
+        await fetch(url, { method: 'POST', signal: controller.signal });
+        clearTimeout(timeoutId);
+        console.log(`✓ Stopped: ${currentFeature}`);
+      } catch (err) {
+        console.warn(`Stop ${currentFeature} failed/timed out:`, err.message);
+      }
     }
   };
 
@@ -324,7 +333,7 @@ const Dashboard = ({ onSelectUseCase }) => {
     }
   };
 
-  const handleFeatureClick = (featureId) => {
+  const handleFeatureClick = async (featureId) => {
     // Prevent rapid concurrent switching
     if (isSwitching) {
       console.log('⏳ Switch in progress, please wait...');
@@ -365,15 +374,14 @@ const Dashboard = ({ onSelectUseCase }) => {
     const currentFeature = activeFeature;
     setIsSwitching(true);
     
-    // ⚡ INSTANT SWITCH: The backend /start endpoint auto-stops other features' threads.
-    // Cameras stay open in the persistent pool — only detector threads restart.
-    // We just unmount old component and immediately mount new one.
+    // AWAIT the stop to complete before starting the new feature.
+    // This prevents race conditions where stop and start run concurrently,
+    // causing 500 errors on the backend.
     if (currentFeature) {
-      // Fire-and-forget stop (safety net — backend /start handles it anyway)
-      stopActiveFeature(currentFeature);
+      await stopActiveFeature(currentFeature);
     }
     
-    // INSTANT: Mount new feature immediately — no waits
+    // Mount new feature after stop completes
     setActiveFeature(featureId);
     setPreviousFeature(null);
     
@@ -381,8 +389,8 @@ const Dashboard = ({ onSelectUseCase }) => {
       onSelectUseCase(featureId);
     }
     
-    // Allow next switch after brief debounce (reduced: pool makes switching near-instant)
-    setTimeout(() => setIsSwitching(false), 150);
+    // Allow next switch after brief debounce
+    setTimeout(() => setIsSwitching(false), 300);
   };
 
   return (

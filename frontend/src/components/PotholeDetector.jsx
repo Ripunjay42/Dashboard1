@@ -45,7 +45,9 @@ const PotholeDetector = ({ onBack }) => {
         startAbortRef.current.abort();
         startAbortRef.current = null;
       }
-      fetch(`${API_URL}/stop`, { method: 'POST' }).catch(() => {});
+      // NOTE: Do NOT send /stop here. Dashboard.jsx handleFeatureClick already
+      // awaits the stop before mounting the next feature. Sending another stop
+      // from unmount creates a race condition with the next feature's /start.
     };
   }, []);
 

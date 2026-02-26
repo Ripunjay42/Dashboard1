@@ -1,5 +1,6 @@
 from flask import Blueprint, jsonify, request, current_app
 from app.controllers import pothole_controller
+import traceback
 
 pothole_bp = Blueprint('pothole', __name__)
 
@@ -13,41 +14,53 @@ def preload_model():
         get_global_detector(model_path)
         return jsonify({'status': 'success', 'message': 'Model preloaded'})
     except Exception as e:
+        print(f"\u274c Pothole preload error: {e}\n{traceback.format_exc()}")
         return jsonify({'status': 'error', 'message': str(e)}), 500
 
 
 @pothole_bp.route('/start', methods=['POST'])
 def start_detection():
     """Start pothole detection with optional camera mode"""
-    # Use resolved camera IDs (auto-detected from device identity on Jetson)
-    from app.services.camera_resolver import resolve_camera_id
-    top_cam_id = resolve_camera_id('pothole_top', current_app.config.get('TOP_CAMERA_ID', 0))
-    bottom_cam_id = resolve_camera_id('pothole_bottom', current_app.config.get('BOTTOM_CAMERA_ID', 2))
-    
-    # Get camera mode from request body (default: 'top' for less Jetson load)
-    data = request.get_json() or {}
-    camera_mode = data.get('camera', 'top')  # 'top', 'bottom', or 'both'
-    
-    result = pothole_controller.start_detection(top_cam_id, bottom_cam_id, camera_mode)
-    if isinstance(result, tuple):
-        return jsonify(result[0]), result[1]
-    return jsonify(result)
+    try:
+        # Use resolved camera IDs (auto-detected from device identity on Jetson)
+        from app.services.camera_resolver import resolve_camera_id
+        top_cam_id = resolve_camera_id('pothole_top', current_app.config.get('TOP_CAMERA_ID', 0))
+        bottom_cam_id = resolve_camera_id('pothole_bottom', current_app.config.get('BOTTOM_CAMERA_ID', 2))
+        
+        # Get camera mode from request body (default: 'top' for less Jetson load)
+        data = request.get_json() or {}
+        camera_mode = data.get('camera', 'top')  # 'top', 'bottom', or 'both'
+        
+        result = pothole_controller.start_detection(top_cam_id, bottom_cam_id, camera_mode)
+        if isinstance(result, tuple):
+            return jsonify(result[0]), result[1]
+        return jsonify(result)
+    except Exception as e:
+        print(f"\u274c Pothole start route error: {e}\n{traceback.format_exc()}")
+        return jsonify({'status': 'error', 'message': f'Failed to start: {str(e)}'}), 500
 
 
 @pothole_bp.route('/stop', methods=['POST'])
 def stop_detection():
     """Stop pothole detection"""
-    result = pothole_controller.stop_detection()
-    if isinstance(result, tuple):
-        return jsonify(result[0]), result[1]
-    return jsonify(result)
+    try:
+        result = pothole_controller.stop_detection()
+        if isinstance(result, tuple):
+            return jsonify(result[0]), result[1]
+        return jsonify(result)
+    except Exception as e:
+        print(f"\u274c Pothole stop route error: {e}")
+        return jsonify({'status': 'success', 'message': 'Stop completed with cleanup'})
 
 
 @pothole_bp.route('/status', methods=['GET'])
 def get_status():
     """Get detection stream status"""
-    result = pothole_controller.get_stream_status()
-    return jsonify(result)
+    try:
+        result = pothole_controller.get_stream_status()
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({'status': 'inactive', 'running': False, 'pothole_detected': False})
 
 
 @pothole_bp.route('/video_feed', methods=['GET'])
