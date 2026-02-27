@@ -262,10 +262,10 @@ const Dashboard = ({ onSelectUseCase }) => {
   }, [useMqtt]);
 
   // Stop active feature before switching to a new one
-  const stopActiveFeature = async (currentFeature) => {
-    // Send a single stop request and AWAIT it to complete before switching.
-    // The backend /start endpoint also handles cross-service cleanup,
-    // but we await stop here to avoid race conditions with concurrent stop/start.
+  const stopActiveFeature = (currentFeature) => {
+    // Fire-and-forget: the backend /start endpoint handles cross-service cleanup
+    // via _stop_other_features() + switch_feature() — no need to await stop.
+    // This makes feature switching feel INSTANT on the frontend.
     const API_BASE = 'http://localhost:5000/api';
     const endpoints = {
       pothole: `${API_BASE}/pothole/stop`,
@@ -274,15 +274,8 @@ const Dashboard = ({ onSelectUseCase }) => {
     };
     const url = endpoints[currentFeature];
     if (url) {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3000); // 3s timeout
-        await fetch(url, { method: 'POST', signal: controller.signal });
-        clearTimeout(timeoutId);
-        console.log(`✓ Stopped: ${currentFeature}`);
-      } catch (err) {
-        console.warn(`Stop ${currentFeature} failed/timed out:`, err.message);
-      }
+      fetch(url, { method: 'POST' }).catch(() => {});
+      console.log(`🔄 Stop fired: ${currentFeature}`);
     }
   };
 
@@ -333,7 +326,7 @@ const Dashboard = ({ onSelectUseCase }) => {
     }
   };
 
-  const handleFeatureClick = async (featureId) => {
+  const handleFeatureClick = (featureId) => {
     // Prevent rapid concurrent switching
     if (isSwitching) {
       console.log('⏳ Switch in progress, please wait...');
@@ -374,14 +367,13 @@ const Dashboard = ({ onSelectUseCase }) => {
     const currentFeature = activeFeature;
     setIsSwitching(true);
     
-    // AWAIT the stop to complete before starting the new feature.
-    // This prevents race conditions where stop and start run concurrently,
-    // causing 500 errors on the backend.
+    // Fire-and-forget stop — backend /start handles everything via
+    // _stop_other_features() + switch_feature() (parallel camera release+open)
     if (currentFeature) {
-      await stopActiveFeature(currentFeature);
+      stopActiveFeature(currentFeature);
     }
     
-    // Mount new feature after stop completes
+    // Mount new feature INSTANTLY — no waiting for stop to complete
     setActiveFeature(featureId);
     setPreviousFeature(null);
     

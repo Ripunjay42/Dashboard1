@@ -13,8 +13,8 @@ _generation_id = 0  # Incremented on each start - stale MJPEG stream generators 
 
 def _stop_other_features():
     """
-    Stop other features' detector threads (cameras stay in pool).
-    Thread-safe: captures references before calling stop, handles concurrent access.
+    Stop other features' detector threads ONLY.
+    Camera release is handled by switch_feature() in parallel with opening new cameras.
     """
     # Stop pothole
     try:
@@ -22,7 +22,7 @@ def _stop_other_features():
         mgr = pothole_controller.camera_manager
         if mgr is not None:
             pothole_controller._generation_id += 1
-            pothole_controller.camera_manager = None  # Clear reference FIRST to prevent double-stop
+            pothole_controller.camera_manager = None
             try:
                 mgr.stop()
             except Exception as e:
@@ -43,7 +43,7 @@ def _stop_other_features():
         mgr = dms_controller.dms_manager
         if mgr is not None:
             dms_controller._generation_id += 1
-            dms_controller.dms_manager = None  # Clear reference FIRST
+            dms_controller.dms_manager = None
             try:
                 mgr.stop()
             except Exception as e:
@@ -53,7 +53,7 @@ def _stop_other_features():
 
 
 def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
-    """Start the blind spot detection with camera pool (near-instant switching)"""
+    """Start the blind spot detection with PARALLEL camera switching"""
     global camera_manager, _generation_id
     
     print(f"🚀 Starting blindspot detection - camera_mode: {camera_mode}, "
@@ -77,10 +77,10 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
             sys.stdout.flush()
             return {'status': 'error', 'message': f'Failed to load detection model: {str(e)}'}, 500
         
-        # Stop other features' threads (cameras stay in pool)
+        # Stop other features' detection threads (no camera release here)
         _stop_other_features()
         
-        # Stop our own previous session (threads only in pool mode)
+        # Stop our own previous session
         if camera_manager is not None:
             _generation_id += 1
             old_mgr = camera_manager
@@ -90,11 +90,13 @@ def start_detection(left_cam_id=0, right_cam_id=1, camera_mode='left'):
             except Exception:
                 pass
         
-        # Get cameras from the persistent pool (opens on first call, instant after)
+        # PARALLEL camera switch: releases old feature cameras + opens new ones simultaneously
         try:
-            from app.services.camera_pool import get_camera
-            left_tcam = get_camera('blindspot_left', left_cam_id)
-            right_tcam = get_camera('blindspot_right', right_cam_id)
+            from app.services.camera_pool import switch_feature
+            camera_map = {'blindspot_left': left_cam_id, 'blindspot_right': right_cam_id}
+            cam_results = switch_feature('blindspot', camera_map)
+            left_tcam = cam_results.get('blindspot_left')
+            right_tcam = cam_results.get('blindspot_right')
             print(f"   Camera pool: left={'OK' if left_tcam else 'NONE'}, "
                   f"right={'OK' if right_tcam else 'NONE'}")
             sys.stdout.flush()
@@ -159,9 +161,16 @@ def stop_detection():
         if mgr is not None:
             camera_manager = None  # Clear reference FIRST to prevent double-stop
             try:
-                mgr.stop()  # Pool mode: only stops threads
+                mgr.stop()  # Stop detector threads
             except Exception as e:
                 print(f"⚠️ Error during blindspot stop: {e}")
+        
+        # Release blindspot cameras from pool so other features can use Jetson resources
+        try:
+            from app.services.camera_pool import release_feature_cameras
+            release_feature_cameras('blindspot')
+        except Exception:
+            pass
         
         gc.collect()
         

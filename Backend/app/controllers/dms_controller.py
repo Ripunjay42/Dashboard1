@@ -13,8 +13,8 @@ _generation_id = 0  # Incremented on each start - stale MJPEG generators exit wh
 
 def _stop_other_features():
     """
-    Stop other features' detector threads (cameras stay in pool).
-    Thread-safe: captures references before calling stop, handles concurrent access.
+    Stop other features' detector threads ONLY.
+    Camera release is handled by switch_feature() in parallel with opening new cameras.
     """
     # Stop pothole
     try:
@@ -22,7 +22,7 @@ def _stop_other_features():
         mgr = pothole_controller.camera_manager
         if mgr is not None:
             pothole_controller._generation_id += 1
-            pothole_controller.camera_manager = None  # Clear reference FIRST
+            pothole_controller.camera_manager = None
             try:
                 mgr.stop()
             except Exception as e:
@@ -43,7 +43,7 @@ def _stop_other_features():
         mgr = blindspot_controller.camera_manager
         if mgr is not None:
             blindspot_controller._generation_id += 1
-            blindspot_controller.camera_manager = None  # Clear reference FIRST
+            blindspot_controller.camera_manager = None
             try:
                 mgr.stop()
             except Exception as e:
@@ -65,10 +65,10 @@ def start_detection(camera_id):
         return {'status': 'error', 'message': 'Operation in progress. Please retry in a few seconds.'}, 409
     
     try:
-        # Stop other features' threads (cameras stay in pool)
+        # Stop other features' detection threads (no camera release here)
         _stop_other_features()
         
-        # Stop our own previous session (threads only in pool mode)
+        # Stop our own previous session
         if dms_manager is not None:
             _generation_id += 1
             old_mgr = dms_manager
@@ -78,10 +78,11 @@ def start_detection(camera_id):
             except Exception:
                 pass
         
-        # Get camera from the persistent pool (opens on first call, instant after)
+        # PARALLEL camera switch: releases old feature cameras + opens new ones simultaneously
         try:
-            from app.services.camera_pool import get_camera
-            tcam = get_camera('dms', camera_id)
+            from app.services.camera_pool import switch_feature
+            cam_results = switch_feature('dms', {'dms': camera_id})
+            tcam = cam_results.get('dms')
             print(f"   Camera pool: dms={'OK' if tcam else 'NONE'}")
             sys.stdout.flush()
         except Exception as e:
@@ -144,9 +145,16 @@ def stop_detection():
         if mgr is not None:
             dms_manager = None  # Clear reference FIRST
             try:
-                mgr.stop()  # Pool mode: only stops threads
+                mgr.stop()  # Stop detector threads
             except Exception as e:
                 print(f"⚠️ Error during DMS stop: {e}")
+        
+        # Release DMS camera from pool so other features can use Jetson resources
+        try:
+            from app.services.camera_pool import release_feature_cameras
+            release_feature_cameras('dms')
+        except Exception:
+            pass
         
         gc.collect()
         
