@@ -165,23 +165,12 @@ class PotholeDetector:
             self.device = 'cpu'
             print(" Using CPU mode")
         
-        # Input size MUST match training (512x512 for UNetResNet50)
-        # Jetson-specific optimizations for inference resolution
+        # Keep inference resolution consistent with training for best mask quality.
+        self.input_size = (512, 512)
+        self.threshold = 0.5
         if self.is_jetson:
-            if self.device == 'cuda':
-                # CUDA MODE: Use smaller input for Jetson to avoid OOM
-                self.input_size = (256, 256)  # Reduced for Jetson GPU memory
-                self.threshold = 0.5
-                print(f"   Jetson Orin detected - CUDA MODE: {self.input_size}")
-            else:
-                # CPU MODE: Even smaller for speed
-                self.input_size = (128, 128)
-                self.threshold = 0.5
-                print(f"   Jetson Orin detected - CPU MODE: {self.input_size}")
+            print(f"   Jetson detected - full quality mode: {self.input_size}")
         else:
-            # Full resolution for powerful machines
-            self.input_size = (512, 512)
-            self.threshold = 0.5
             print(f"   Using full resolution: {self.input_size}")
         
         try:
@@ -260,10 +249,10 @@ class PotholeDetector:
                 del state_dict
                 self.model = self.model.to('cpu')
                 
-                # Update input size for CPU mode
+                # Keep full training resolution even in CPU fallback for consistency.
                 if self.is_jetson:
-                    self.input_size = (128, 128)
-                    print(f"   Using CPU-optimized input size: {self.input_size}")
+                    self.input_size = (512, 512)
+                    print(f"   Using CPU full quality input size: {self.input_size}")
             
             self.model.eval()
             
@@ -503,15 +492,14 @@ class VideoStreamManager:
         self.frames_since_detection = 0
         self.detection_persistence = 5  # Instant clear (5 frames = ~167ms)
         
-        # Performance settings (Adaptive for CUDA/CPU)
-        # OPTIMIZED FOR JETSON: Balance quality and speed
+        # Keep stream quality high across platforms for clearer overlays.
         if hasattr(self.detector, 'is_jetson') and self.detector.is_jetson:
             if self.detector.device == 'cuda':
-                self.jpeg_quality = 50  # Lower for faster encoding on Jetson
+                self.jpeg_quality = 85
             else:
-                self.jpeg_quality = 45  # CPU: Even lower for speed
+                self.jpeg_quality = 80
         else:
-            self.jpeg_quality = 70  # Higher for powerful machines
+            self.jpeg_quality = 85
     
     def _open_camera(self):
         """Open camera with platform-specific optimizations and ThreadedCamera wrapper"""
@@ -713,9 +701,7 @@ class VideoStreamManager:
             else:
                 overlay_frame = frame
             
-            # Smart resize for Jetson - INTER_NEAREST is fastest (4x faster than INTER_LINEAR)
-            if hasattr(self.detector, 'is_jetson') and self.detector.is_jetson:
-                overlay_frame = cv2.resize(overlay_frame, (480, 360), interpolation=cv2.INTER_NEAREST)
+            # Keep original stream frame size for best visual quality.
             
             # Ultra-fast JPEG encoding - quality over optimization for max FPS
             encode_param = [
@@ -1037,14 +1023,14 @@ class DualCameraManager:
         if self.detector is None:
             print("    Detector not yet loaded - will load on start()")
         
-        # Performance settings
+        # Keep stream quality high across platforms for clearer overlays.
         if self.is_jetson:
             if self.detector and hasattr(self.detector, 'device') and self.detector.device == 'cuda':
-                self.jpeg_quality = 60
+                self.jpeg_quality = 85
             else:
-                self.jpeg_quality = 55
+                self.jpeg_quality = 80
         else:
-            self.jpeg_quality = 70
+            self.jpeg_quality = 85
         
         print(f" Dual Camera Pothole Manager initialized:")
         print(f"   Camera mode: {self.camera_mode}")
@@ -1288,9 +1274,7 @@ class DualCameraManager:
             else:
                 overlay_frame = frame
             
-            # Resize for Jetson
-            if self.is_jetson:
-                overlay_frame = cv2.resize(overlay_frame, (480, 360), interpolation=cv2.INTER_NEAREST)
+            # Keep original stream frame size for best visual quality.
             
             # Encode
             encode_param = [
@@ -1375,9 +1359,7 @@ class DualCameraManager:
             else:
                 overlay_frame = frame
             
-            # Resize for Jetson
-            if self.is_jetson:
-                overlay_frame = cv2.resize(overlay_frame, (480, 360), interpolation=cv2.INTER_NEAREST)
+            # Keep original stream frame size for best visual quality.
             
             # Encode
             encode_param = [
