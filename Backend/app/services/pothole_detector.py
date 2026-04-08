@@ -33,13 +33,19 @@ _detector_lock = threading.Lock()
 
 
 # ===============================================
-# MODEL ARCHITECTURE (MATCHES YOUR TRAINING CODE)
+# MODEL ARCHITECTURE  —  V11
 # ===============================================
+
 class DecoderBlock(torch.nn.Module):
+    """
+    Decoder block used by the V11 pothole model.
+    Upsampling happens outside the block so the block only
+    performs two Conv-BN-ReLU stages on the concatenated tensor.
+    """
+
     def __init__(self, in_ch, out_ch):
         super().__init__()
         self.block = torch.nn.Sequential(
-            torch.nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False),
             torch.nn.Conv2d(in_ch, out_ch, 3, padding=1),
             torch.nn.BatchNorm2d(out_ch),
             torch.nn.ReLU(inplace=True),
@@ -52,54 +58,72 @@ class DecoderBlock(torch.nn.Module):
         return self.block(x)
 
 
-class UNetResNet50(torch.nn.Module):
+class UNetResNet50V11(torch.nn.Module):
+    """ResNet-50 encoder U-Net with skip connections for the V11 checkpoint."""
+
     def __init__(self):
         super().__init__()
-        resnet = torch.hub.load("pytorch/vision:v0.10.0", "resnet50", weights=None)
 
-        self.encoder = torch.nn.ModuleDict({
-            "conv1": resnet.conv1,
-            "bn1":   resnet.bn1,
-            "relu":  resnet.relu,
-            "maxpool": resnet.maxpool,
-            "layer1": resnet.layer1,
-            "layer2": resnet.layer2,
-            "layer3": resnet.layer3,
-            "layer4": resnet.layer4,
-        })
+        resnet = torch.hub.load(
+            "pytorch/vision:v0.10.0", "resnet50", pretrained=False
+        )
+
+        self.enc0 = torch.nn.Sequential(resnet.conv1, resnet.bn1, resnet.relu)
+        self.enc1 = torch.nn.Sequential(resnet.maxpool, resnet.layer1)
+        self.enc2 = resnet.layer2
+        self.enc3 = resnet.layer3
+        self.enc4 = resnet.layer4
 
         self.center = torch.nn.Sequential(
-            torch.nn.Conv2d(2048, 1024, 3, padding=1),
-            torch.nn.BatchNorm2d(1024),
+            torch.nn.Conv2d(2048, 512, 3, padding=1),
+            torch.nn.BatchNorm2d(512),
             torch.nn.ReLU(inplace=True),
         )
 
-        self.dec4 = DecoderBlock(1024, 512)
-        self.dec3 = DecoderBlock(512, 256)
-        self.dec2 = DecoderBlock(256, 128)
-        self.dec1 = DecoderBlock(128, 64)
-        self.dec0 = DecoderBlock(64, 32)
+        self.dec4 = DecoderBlock(512 + 1024, 256)
+        self.dec3 = DecoderBlock(256 + 512, 128)
+        self.dec2 = DecoderBlock(128 + 256, 64)
+        self.dec1 = DecoderBlock(64 + 64, 32)
+        self.dec0 = DecoderBlock(32, 16)
 
-        self.seg_head = torch.nn.Conv2d(32, 1, 1)
+        self.seg_head = torch.nn.Sequential(
+            torch.nn.Conv2d(16, 1, 1)
+        )
 
     def forward(self, x):
-        x0 = self.encoder["conv1"](x)
-        x0 = self.encoder["bn1"](x0)
-        x0 = self.encoder["relu"](x0)
-        x1 = self.encoder["maxpool"](x0)
-        x1 = self.encoder["layer1"](x1)
-        x2 = self.encoder["layer2"](x1)
-        x3 = self.encoder["layer3"](x2)
-        x4 = self.encoder["layer4"](x3)
+        s0 = self.enc0(x)
+        s1 = self.enc1(s0)
+        s2 = self.enc2(s1)
+        s3 = self.enc3(s2)
+        s4 = self.enc4(s3)
 
-        c = self.center(x4)
-        d4 = self.dec4(c)
-        d3 = self.dec3(d4)
-        d2 = self.dec2(d3)
-        d1 = self.dec1(d2)
-        d0 = self.dec0(d1)
+        c = self.center(s4)
+
+        d4 = self.dec4(torch.cat([
+            torch.nn.functional.interpolate(c, scale_factor=2, mode="bilinear", align_corners=False),
+            s3], dim=1))
+
+        d3 = self.dec3(torch.cat([
+            torch.nn.functional.interpolate(d4, scale_factor=2, mode="bilinear", align_corners=False),
+            s2], dim=1))
+
+        d2 = self.dec2(torch.cat([
+            torch.nn.functional.interpolate(d3, scale_factor=2, mode="bilinear", align_corners=False),
+            s1], dim=1))
+
+        d1 = self.dec1(torch.cat([
+            torch.nn.functional.interpolate(d2, scale_factor=2, mode="bilinear", align_corners=False),
+            s0], dim=1))
+
+        d0 = self.dec0(
+            torch.nn.functional.interpolate(d1, scale_factor=2, mode="bilinear", align_corners=False)
+        )
 
         return self.seg_head(d0)
+
+
+# Backward-compatible alias for any local imports that still use the old name.
+UNetResNet50 = UNetResNet50V11
 
 
 class PotholeDetector:
@@ -131,15 +155,15 @@ class PotholeDetector:
                 # Set memory fraction to prevent OOM (use max 80% of GPU memory)
                 torch.cuda.set_per_process_memory_fraction(0.8, 0)
             except Exception as e:
-                print(f"⚠️ CUDA memory allocation failed: {e}")
+                print(f" CUDA memory allocation failed: {e}")
                 print("   Falling back to CPU mode")
                 self.device = 'cpu'
         elif torch.cuda.is_available():
             self.device = 'cuda'
-            print("✓ CUDA available")
+            print(" CUDA available")
         else:
             self.device = 'cpu'
-            print("⚠️ Using CPU mode")
+            print(" Using CPU mode")
         
         # Input size MUST match training (512x512 for UNetResNet50)
         # Jetson-specific optimizations for inference resolution
@@ -163,7 +187,7 @@ class PotholeDetector:
         try:
             self.use_tensorrt = False  # TensorRT not used for this model
             
-            print(f"   Building UNetResNet50 model...")
+            print(f"   Building UNetResNet50V11 model...")
             
             # Aggressive garbage collection before building model
             gc.collect()
@@ -172,10 +196,10 @@ class PotholeDetector:
             
             # Build model (same architecture as training)
             try:
-                self.model = UNetResNet50()
-                print(f"   ✓ Model architecture created")
+                self.model = UNetResNet50V11()
+                print(f"   Model architecture created")
             except Exception as e:
-                print(f"❌ Failed to create model: {e}")
+                print(f" Failed to create model: {e}")
                 raise
             
             # Load trained weights with error handling
@@ -186,16 +210,16 @@ class PotholeDetector:
                 try:
                     state_dict = torch.load(model_path, map_location='cpu', weights_only=False)
                     self.model.load_state_dict(state_dict, strict=False)
-                    print(f"   ✓ Weights loaded to CPU")
+                    print(f"   Weights loaded to CPU")
                     
                     # Clean up state_dict from memory
                     del state_dict
                     gc.collect()
                 except Exception as e:
-                    print(f"❌ Failed to load weights: {e}")
+                    print(f" Failed to load weights: {e}")
                     raise
             else:
-                print(f"⚠️ Warning: Model file not found at {model_path}")
+                print(f"Warning: Model file not found at {model_path}")
             
             # Move to device AFTER loading weights with proper error handling
             try:
@@ -210,7 +234,7 @@ class PotholeDetector:
                     
                     # Try to move model to CUDA
                     self.model = self.model.to(self.device)
-                    print(f"   ✓ Model successfully moved to CUDA")
+                    print(f"    Model successfully moved to CUDA")
                     
                     # Clear cache again after model transfer
                     torch.cuda.empty_cache()
@@ -218,7 +242,7 @@ class PotholeDetector:
                     self.model = self.model.to(self.device)
                     
             except RuntimeError as e:
-                print(f"❌ CUDA out of memory: {e}")
+                print(f" CUDA out of memory: {e}")
                 print("   Falling back to CPU mode")
                 
                 # Force cleanup
@@ -248,7 +272,7 @@ class PotholeDetector:
                 param.requires_grad = False
             
         except Exception as e:
-            print(f"❌ Error loading model: {e}")
+            print(f"Error loading model: {e}")
             raise
 
         # Preprocessing pipeline - OPTIMIZED
@@ -262,7 +286,7 @@ class PotholeDetector:
         # Warm-up inference (prevents first-frame crash on Jetson)
         if self.is_jetson and self.device == 'cuda':
             try:
-                print("🔥 Warming up CUDA model...")
+                print(" Warming up CUDA model...")
                 
                 # Small dummy frame for warm-up (reduces memory usage)
                 dummy_frame = np.zeros((240, 320, 3), dtype=np.uint8)
@@ -277,15 +301,15 @@ class PotholeDetector:
                 gc.collect()
                 torch.cuda.empty_cache()
                 
-                print("✓ CUDA model warmed up successfully")
+                print(" CUDA model warmed up successfully")
             except Exception as e:
-                print(f"⚠️ Warm-up failed: {e}")
+                print(f" Warm-up failed: {e}")
                 print("   This is normal, model will work during actual inference")
         elif self.is_jetson:
-            print("⚠️ Skipping warm-up (CPU mode)")
+            print(" Skipping warm-up (CPU mode)")
         
         load_time = time.time() - start_time
-        print(f"✓ Model loaded in {load_time:.2f}s on {self.device}")
+        print(f" Model loaded in {load_time:.2f}s on {self.device}")
     
     def _detect_jetson(self):
         """Detect if running on Jetson device"""
@@ -356,7 +380,7 @@ class PotholeDetector:
             return mask_resized * 255
             
         except Exception as e:
-            print(f"❌ Detection error: {e}")
+            print(f" Detection error: {e}")
             return np.zeros((frame.shape[0], frame.shape[1]), dtype=np.uint8)
 
 
@@ -374,7 +398,7 @@ def unload_global_detector():
     global _global_detector
     with _detector_lock:
         if _global_detector is not None:
-            print("🗑️ Unloading pothole detection model from memory...")
+            print("Unloading pothole detection model from memory...")
             # Clear model from memory
             del _global_detector
             _global_detector = None
@@ -383,7 +407,7 @@ def unload_global_detector():
             # Clear CUDA cache if available
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            print("✅ Pothole model unloaded")
+            print(" Pothole model unloaded")
 
 
 def get_camera_pipeline(camera_id=0):
@@ -408,9 +432,9 @@ def get_camera_pipeline(camera_id=0):
     
     if is_jetson:
         if is_jetson_orin:
-            print("🚀 Jetson Orin Nano detected - Using GStreamer + V4L2 pipelines")
+            print(" Jetson Orin Nano detected - Using GStreamer + V4L2 pipelines")
         else:
-            print("📹 Jetson Nano detected - Using GStreamer + V4L2 pipelines")
+            print(" Jetson Nano detected - Using GStreamer + V4L2 pipelines")
         
         # OPTIMIZED: GStreamer MJPEG first (hardware decode, zero-copy, lowest latency),
         # then V4L2 fallback (proven on Orin Nano USB cameras).
@@ -418,7 +442,7 @@ def get_camera_pipeline(camera_id=0):
         return get_jetson_camera_pipelines(camera_id, width=640, height=480, fps=30)
     
     elif system == "Linux":
-        print("🐧 Linux detected - Using V4L2 GStreamer")
+        print(" Linux detected - Using V4L2 GStreamer")
         # Optimized GStreamer pipeline for Jetson with higher FPS
         gst = (
             f"v4l2src device=/dev/video{camera_id} io-mode=2 ! "
@@ -431,7 +455,7 @@ def get_camera_pipeline(camera_id=0):
         return [(gst, cv2.CAP_GSTREAMER), (camera_id, cv2.CAP_V4L2)]
     
     else:
-        print("🪟 Windows detected - Using DirectShow")
+        print(" Windows detected - Using DirectShow")
         # Windows - use DirectShow (default) with optimizations
         return [(camera_id, cv2.CAP_DSHOW), (camera_id, cv2.CAP_ANY)]
 
@@ -515,7 +539,7 @@ class VideoStreamManager:
                     self.cap = cv2.VideoCapture(pipeline, backend)
                 
                 if not self.cap.isOpened():
-                    print(f"    ❌ Failed to open")
+                    print(f"     Failed to open")
                     if self.cap:
                         self.cap.release()
                         self.cap = None
@@ -581,7 +605,7 @@ class VideoStreamManager:
         
         # Acquire camera lock before opening
         if not acquire_camera_lock("pothole", timeout=5.0):
-            print("❌ Could not acquire camera lock - another service may be using the camera")
+            print(" Could not acquire camera lock - another service may be using the camera")
             return False
         
         # Open camera if not already open
@@ -596,7 +620,7 @@ class VideoStreamManager:
         # If _stop_event was set by force_nuke_manager(), bail out instead of
         # overriding the nuke with is_running=True / _stop_event.clear().
         if self._stop_event.is_set():
-            print("⚠️ Pothole: Aborted - nuked during camera open (fast-switch)")
+            print(" Pothole: Aborted - nuked during camera open (fast-switch)")
             if self.threaded_cam:
                 force_release_camera(self.threaded_cam, "pothole-aborted")
                 self.threaded_cam = None
@@ -617,7 +641,7 @@ class VideoStreamManager:
         self._ai_thread = threading.Thread(target=self._ai_inference_loop, daemon=True)
         self._ai_thread.start()
         
-        print("✓ Two parallel threads started:")
+        print(" Two parallel threads started:")
         print("  - Thread 1: Video streaming (30 FPS)")
         print("  - Thread 2: AI inference (REAL-TIME, adaptive)")
         
@@ -725,7 +749,7 @@ class VideoStreamManager:
             # Micro-sleep to prevent CPU thrashing (improves overall smoothness)
             time.sleep(0.001)
         
-        print("🛑 Pothole video thread exiting")
+        print(" Pothole video thread exiting")
     
     def _ai_inference_loop(self):
         """
@@ -832,7 +856,7 @@ class VideoStreamManager:
             
             # Frame skipping is now handled at the start of the loop
         
-        print("🛑 Pothole AI thread exiting")
+        print(" Pothole AI thread exiting")
     
     def get_encoded_frame(self):
         """Get pre-encoded JPEG frame for MJPEG streaming"""
@@ -848,7 +872,7 @@ class VideoStreamManager:
     
     def stop(self):
         """Stop both video and AI threads - ROBUST cleanup for Jetson"""
-        print("🛑 Stopping pothole detection...")
+        print(" Stopping pothole detection...")
         
         # Signal threads to stop using both mechanisms for reliability
         self.is_running = False
@@ -886,14 +910,14 @@ class VideoStreamManager:
                 if thread is not None and thread.is_alive():
                     thread.join(timeout=0.15)
                     if thread.is_alive():
-                        print(f"⚠️ Pothole {name} thread abandoned (daemon thread)")
+                        print(f"Pothole {name} thread abandoned (daemon thread)")
             
             # Clear thread references
             self._video_thread = None
             self._ai_thread = None
         
         except Exception as e:
-            print(f"❌ Error during pothole stop cleanup: {e}")
+            print(f" Error during pothole stop cleanup: {e}")
         
         finally:
             # ALWAYS release camera lock, even if cleanup failed
@@ -924,9 +948,9 @@ class VideoStreamManager:
         if is_jetson:
             time.sleep(0.1)
         
-        print("✓ Pothole detection stopped")
+        print(" Pothole detection stopped")
         
-        print("✓ Pothole detection stopped")
+        print(" Pothole detection stopped")
     
     def is_active(self):
         """Check if stream is active"""
@@ -1011,7 +1035,7 @@ class DualCameraManager:
         # CRITICAL: If detector not loaded yet, it will be None - we'll load it in start()
         self.detector = _global_detector
         if self.detector is None:
-            print("   ⚠️ Detector not yet loaded - will load on start()")
+            print("    Detector not yet loaded - will load on start()")
         
         # Performance settings
         if self.is_jetson:
@@ -1022,7 +1046,7 @@ class DualCameraManager:
         else:
             self.jpeg_quality = 70
         
-        print(f"🎥 Dual Camera Pothole Manager initialized:")
+        print(f" Dual Camera Pothole Manager initialized:")
         print(f"   Camera mode: {self.camera_mode}")
         print(f"   Top camera: {top_cam_id}, Bottom camera: {bottom_cam_id}")
         print(f"   Platform: {'Jetson' if self.is_jetson else 'Desktop'}")
@@ -1055,22 +1079,22 @@ class DualCameraManager:
         
         # Acquire camera lock
         if not acquire_camera_lock("pothole", timeout=5.0):
-            print("❌ Could not acquire camera lock")
+            print(" Could not acquire camera lock")
             return False
         
         success = True
         
         # Open cameras based on mode
         if self.camera_mode in ['top', 'both']:
-            print(f"📹 Opening top camera {self.top_cam_id}...")
+            print(f" Opening top camera {self.top_cam_id}...")
             if not self._open_single_camera(self.top_cam_id, 'top'):
-                print(f"❌ Failed to open top camera")
+                print(f" Failed to open top camera")
                 success = False
         
         if self.camera_mode in ['bottom', 'both']:
-            print(f"📹 Opening bottom camera {self.bottom_cam_id}...")
+            print(f" Opening bottom camera {self.bottom_cam_id}...")
             if not self._open_single_camera(self.bottom_cam_id, 'bottom'):
-                print(f"❌ Failed to open bottom camera")
+                print(f" Failed to open bottom camera")
                 success = False
         
         return success
@@ -1130,7 +1154,7 @@ class DualCameraManager:
                         self.bottom_cap = cap
                         from app.services.camera_manager import ThreadedCamera
                         self.bottom_threaded_cam = ThreadedCamera(cap)
-                    print(f"✓ {position.capitalize()} camera opened (ThreadedCamera active)")
+                    print(f" {position.capitalize()} camera opened (ThreadedCamera active)")
                     return True
                 else:
                     cap.release()
@@ -1155,7 +1179,7 @@ class DualCameraManager:
                 model_path = Config.MODEL_PATH
                 self.detector = get_global_detector(model_path)
             except Exception as e:
-                print(f"   ❌ Failed to load detector: {e}")
+                print(f"    Failed to load detector: {e}")
                 return False
         
         # Pool mode: cameras already provided via set_cameras()
@@ -1170,9 +1194,9 @@ class DualCameraManager:
                 release_camera_lock("pothole")
                 return False
         
-        # ⚡ GUARD: Check if we were nuked during camera open (fast-switch race).
+        #  GUARD: Check if we were nuked during camera open (fast-switch race).
         if self._stop_event.is_set():
-            print("⚠️ Pothole DualCam: Aborted - nuked during camera open (fast-switch)")
+            print(" Pothole DualCam: Aborted - nuked during camera open (fast-switch)")
             from app.services.camera_manager import force_release_camera, release_camera_lock
             for tcam_attr in ('top_threaded_cam', 'bottom_threaded_cam'):
                 tcam = getattr(self, tcam_attr, None)
@@ -1196,14 +1220,14 @@ class DualCameraManager:
             self._top_video_thread.start()
             self._top_ai_thread = threading.Thread(target=self._top_ai_loop, daemon=True)
             self._top_ai_thread.start()
-            print("✓ Top camera threads started")
+            print(" Top camera threads started")
         
         if self.camera_mode in ['bottom', 'both']:
             self._bottom_video_thread = threading.Thread(target=self._bottom_video_loop, daemon=True)
             self._bottom_video_thread.start()
             self._bottom_ai_thread = threading.Thread(target=self._bottom_ai_loop, daemon=True)
             self._bottom_ai_thread.start()
-            print("✓ Bottom camera threads started")
+            print(" Bottom camera threads started")
         
         return True
     
@@ -1292,7 +1316,7 @@ class DualCameraManager:
                     emit_ws_event('pothole_top_frame', frame_bytes)
                     last_ws_emit = now
         
-        print("🛑 Top video thread exiting")
+        print(" Top video thread exiting")
     
     def _bottom_video_loop(self):
         """Video streaming loop for bottom camera — ThreadedCamera + SocketIO"""
@@ -1379,7 +1403,7 @@ class DualCameraManager:
                     emit_ws_event('pothole_bottom_frame', frame_bytes)
                     last_ws_emit = now
         
-        print("🛑 Bottom video thread exiting")
+        print(" Bottom video thread exiting")
     
     def _top_ai_loop(self):
         """AI inference loop for top camera - JETSON OPTIMIZED"""
