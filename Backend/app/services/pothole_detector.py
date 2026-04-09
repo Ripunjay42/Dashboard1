@@ -1,7 +1,7 @@
 import cv2
 import torch
 import numpy as np
-from torchvision import transforms
+from torchvision import transforms, models
 from PIL import Image
 import threading
 import time
@@ -33,12 +33,12 @@ _detector_lock = threading.Lock()
 
 
 # ===============================================
-# MODEL ARCHITECTURE  —  V11
+# MODEL ARCHITECTURE  —  V9.1 (ResNet-34)
 # ===============================================
 
 class DecoderBlock(torch.nn.Module):
     """
-    Decoder block used by the V11 pothole model.
+    Decoder block used by the V9.1 pothole model.
     Upsampling happens outside the block so the block only
     performs two Conv-BN-ReLU stages on the concatenated tensor.
     """
@@ -58,41 +58,43 @@ class DecoderBlock(torch.nn.Module):
         return self.block(x)
 
 
-class UNetResNet50V11(torch.nn.Module):
-    """ResNet-50 encoder U-Net with skip connections for the V11 checkpoint."""
+class UNetResNet34(torch.nn.Module):
+    """ResNet-34 encoder U-Net with skip connections for the V9.1 checkpoint."""
 
     def __init__(self):
         super().__init__()
 
-        resnet = torch.hub.load(
-            "pytorch/vision:v0.10.0", "resnet50", pretrained=False
-        )
+        resnet = models.resnet34(weights=None)
 
         self.enc0 = torch.nn.Sequential(resnet.conv1, resnet.bn1, resnet.relu)
-        self.enc1 = torch.nn.Sequential(resnet.maxpool, resnet.layer1)
+        self.pool = resnet.maxpool
+        self.enc1 = resnet.layer1
         self.enc2 = resnet.layer2
         self.enc3 = resnet.layer3
         self.enc4 = resnet.layer4
 
         self.center = torch.nn.Sequential(
-            torch.nn.Conv2d(2048, 512, 3, padding=1),
-            torch.nn.BatchNorm2d(512),
+            torch.nn.Conv2d(512, 256, 3, padding=1),
+            torch.nn.BatchNorm2d(256),
             torch.nn.ReLU(inplace=True),
         )
 
-        self.dec4 = DecoderBlock(512 + 1024, 256)
-        self.dec3 = DecoderBlock(256 + 512, 128)
-        self.dec2 = DecoderBlock(128 + 256, 64)
+        self.dec4 = DecoderBlock(256 + 256, 128)
+        self.dec3 = DecoderBlock(128 + 128, 64)
+        self.dec2 = DecoderBlock(64 + 64, 64)
         self.dec1 = DecoderBlock(64 + 64, 32)
         self.dec0 = DecoderBlock(32, 16)
 
         self.seg_head = torch.nn.Sequential(
-            torch.nn.Conv2d(16, 1, 1)
+            torch.nn.Conv2d(16, 8, 3, padding=1),
+            torch.nn.ReLU(inplace=True),
+            torch.nn.Conv2d(8, 1, 1),
         )
 
     def forward(self, x):
         s0 = self.enc0(x)
-        s1 = self.enc1(s0)
+        p = self.pool(s0)
+        s1 = self.enc1(p)
         s2 = self.enc2(s1)
         s3 = self.enc3(s2)
         s4 = self.enc4(s3)
@@ -123,7 +125,7 @@ class UNetResNet50V11(torch.nn.Module):
 
 
 # Backward-compatible alias for any local imports that still use the old name.
-UNetResNet50 = UNetResNet50V11
+UNetResNet50 = UNetResNet34
 
 
 class PotholeDetector:
@@ -176,7 +178,7 @@ class PotholeDetector:
         try:
             self.use_tensorrt = False  # TensorRT not used for this model
             
-            print(f"   Building UNetResNet50V11 model...")
+            print(f"   Building UNetResNet34 model...")
             
             # Aggressive garbage collection before building model
             gc.collect()
@@ -185,7 +187,7 @@ class PotholeDetector:
             
             # Build model (same architecture as training)
             try:
-                self.model = UNetResNet50V11()
+                self.model = UNetResNet34()
                 print(f"   Model architecture created")
             except Exception as e:
                 print(f" Failed to create model: {e}")
@@ -198,6 +200,8 @@ class PotholeDetector:
                 # Load weights to CPU first to avoid CUDA allocation errors
                 try:
                     state_dict = torch.load(model_path, map_location='cpu', weights_only=False)
+                    if isinstance(state_dict, dict) and 'model' in state_dict:
+                        state_dict = state_dict['model']
                     self.model.load_state_dict(state_dict, strict=False)
                     print(f"   Weights loaded to CPU")
                     
@@ -243,8 +247,10 @@ class PotholeDetector:
                 
                 # Rebuild model on CPU
                 self.device = 'cpu'
-                self.model = UNetResNet50()
+                self.model = UNetResNet34()
                 state_dict = torch.load(model_path, map_location='cpu', weights_only=False)
+                if isinstance(state_dict, dict) and 'model' in state_dict:
+                    state_dict = state_dict['model']
                 self.model.load_state_dict(state_dict, strict=False)
                 del state_dict
                 self.model = self.model.to('cpu')
@@ -348,7 +354,7 @@ class PotholeDetector:
             with torch.no_grad():
                 if self.device == 'cuda':
                     # Use mixed precision for faster inference
-                    with torch.cuda.amp.autocast():
+                    with torch.amp.autocast(device_type='cuda', enabled=True):
                         output = self.model(tensor)
                 else:
                     output = self.model(tensor)

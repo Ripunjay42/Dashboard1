@@ -12,7 +12,8 @@ class Config:
     
     # Pothole detection model path (loaded from Backend folder)
     # MODEL_PATH = os.environ.get('MODEL_PATH') or os.path.join(BASE_DIR, 'retrained_best_model_v5.pth')
-    MODEL_PATH = os.environ.get('MODEL_PATH') or os.path.join(BASE_DIR, 'pothole_seg_model_V11.pth')
+    # MODEL_PATH = os.environ.get('MODEL_PATH') or os.path.join(BASE_DIR, 'pothole_seg_model_V11.pth')
+    MODEL_PATH = os.environ.get('MODEL_PATH') or os.path.join(BASE_DIR, 'best_model_v9.1_512.pth')
     
     # YOLO model paths for blind spot detection (platform-specific)
     if IS_JETSON:
