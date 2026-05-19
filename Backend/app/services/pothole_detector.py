@@ -332,41 +332,44 @@ class PotholeDetector:
         try:
             original_size = frame.shape[:2]
             
-            # ---- FAST PREPROCESSING (no PIL, direct numpy/torch) ----
-            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            frame_rgb = cv2.resize(frame_rgb, self.input_size)
+            # ---- PREPROCESSING: SHARPEN BEFORE DETECTION ----
+            kernel = np.array([
+                [0, -1, 0],
+                [-1, 5,-1],
+                [0, -1, 0]
+            ])
+            frame = cv2.filter2D(frame, -1, kernel)
             
-            tensor = torch.from_numpy(frame_rgb).permute(2, 0, 1).float() / 255.0
+            # ---- BGR -> RGB ----
+            img = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            
+            # ---- Resize ----
+            img = cv2.resize(img, self.input_size)
+            
+            # ---- Tensor Conversion ----
+            tensor = torch.from_numpy(img).permute(2, 0, 1).float() / 255.0
             tensor = transforms.functional.normalize(
                 tensor,
                 mean=[0.485, 0.456, 0.406],
                 std=[0.229, 0.224, 0.225]
             )
-            tensor = tensor.unsqueeze(0).to(self.device, non_blocking=True)
+            tensor = tensor.unsqueeze(0).to(self.device)
             
             # ---- INFERENCE ----
             with torch.no_grad():
-                if self.device == 'cuda':
-                    # Use mixed precision for faster inference
-                    with torch.cuda.amp.autocast():
-                        output = self.model(tensor)
-                else:
-                    output = self.model(tensor)
+                output = self.model(tensor)
             
             # ---- POSTPROCESS ----
             prob_mask = torch.sigmoid(output)[0, 0].cpu().numpy()
             mask = (prob_mask > self.threshold).astype(np.uint8)
             
-            mask_resized = cv2.resize(mask, (original_size[1], original_size[0]),
-                                      interpolation=cv2.INTER_NEAREST)
+            mask = cv2.resize(
+                mask,
+                (original_size[1], original_size[0]),
+                interpolation=cv2.INTER_NEAREST
+            )
             
-            # Cleanup for Jetson
-            if self.is_jetson:
-                del tensor, output
-                if self.device == 'cuda':
-                    torch.cuda.empty_cache()
-            
-            return mask_resized * 255
+            return mask * 255
             
         except Exception as e:
             print(f" Detection error: {e}")
