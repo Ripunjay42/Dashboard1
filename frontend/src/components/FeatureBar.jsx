@@ -33,18 +33,18 @@ const FeatureBar = ({ activeFeature, onFeatureClick }) => {
   ];
 
   const featureButtons = [
-    { 
-      id: 'cruise', 
-      label: 'Cruise', 
-      icon: <GiSpeedometer className="w-5 h-5 text-green-400" />, 
-      status: 'active' 
-    },
-    { 
-      id: 'security', 
-      label: 'Security', 
-      icon: <IoShieldCheckmark className="w-5 h-5 text-cyan-400" />, 
-      status: 'active' 
-    }
+    // { 
+    //   id: 'cruise', 
+    //   label: 'Cruise', 
+    //   icon: <GiSpeedometer className="w-5 h-5 text-green-400" />, 
+    //   status: 'active' 
+    // },
+    // { 
+    //   id: 'security', 
+    //   label: 'Security', 
+    //   icon: <IoShieldCheckmark className="w-5 h-5 text-cyan-400" />, 
+    //   status: 'active' 
+    // }
   ];
 
   const handleAlgoSelect = (algoId) => {
@@ -82,7 +82,7 @@ const FeatureBar = ({ activeFeature, onFeatureClick }) => {
             </div>
           </button>
 
-          <div className="text-gray-500">|</div>
+          {/* <div className="text-gray-500">|</div> */}
 
           {/* Algorithm Buttons */}
           {algoButtons.map((algo) => (
@@ -105,7 +105,7 @@ const FeatureBar = ({ activeFeature, onFeatureClick }) => {
             </button>
           ))}
 
-          <div className="text-gray-500">|</div>
+          {/* <div className="text-gray-500">|</div> */}
 
           {/* Other Feature Buttons */}
           {featureButtons.map((item) => (
