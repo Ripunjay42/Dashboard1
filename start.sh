@@ -16,7 +16,7 @@ VENV_DIR="$BACKEND_DIR/venv"
 # Edit these once. Anything already exported in the environment wins.
 export LIVE_ENABLED="${LIVE_ENABLED:-true}"
 export LIVE_TRANSPORT="${LIVE_TRANSPORT:-ssh}"
-export LIVE_SSH_HOST="${LIVE_SSH_HOST:-10.182.5.170}"
+export LIVE_SSH_HOST="${LIVE_SSH_HOST:-192.168.2.27}"
 export LIVE_SSH_PORT="${LIVE_SSH_PORT:-2255}"
 export LIVE_SSH_USER="${LIVE_SSH_USER:-automotive}"
 export LIVE_SSH_KEY="${LIVE_SSH_KEY:-$HOME/.ssh/id_adas}"
