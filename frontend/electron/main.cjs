@@ -7,8 +7,6 @@
  * Performance flags:
  *   --enable-gpu-rasterization   → pushes compositing to GPU
  *   --ignore-gpu-blocklist       → Jetson GPU is not in Chromium's blocklist
- *   --enable-zero-copy           → avoids extra frame copies
- *   --disable-software-rasterizer→ forces hardware path
  */
 
 const { app, BrowserWindow, session } = require('electron');
@@ -18,13 +16,13 @@ const fs = require('fs');
 // ─── GPU / Performance flags (applied before app.ready) ──────
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
-app.commandLine.appendSwitch('enable-zero-copy');
-app.commandLine.appendSwitch('disable-software-rasterizer');
 app.commandLine.appendSwitch('enable-accelerated-video-decode');
-app.commandLine.appendSwitch('enable-native-gpu-memory-buffers');
-// Disable frame rate throttling for smooth 60 FPS
-app.commandLine.appendSwitch('disable-frame-rate-limit');
-app.commandLine.appendSwitch('disable-gpu-vsync');
+// Zero-copy, native GPU buffers and disabling the software fallback are left
+// out on purpose: on Jetson they can leave the window black.
+// Last resort: ADAS_DISABLE_GPU=1 ./start.sh renders on the CPU.
+if (process.env.ADAS_DISABLE_GPU === '1') {
+  app.disableHardwareAcceleration();
+}
 // Reduce latency
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -63,6 +61,17 @@ function createWindow() {
     if (IS_JETSON) {
       mainWindow.setFullScreen(true);
     }
+  });
+
+  // Write page errors and crashes to the Electron log
+  mainWindow.webContents.on('console-message', (_e, level, message, line, source) => {
+    if (level >= 2) console.log(`[Renderer] ${message} (${source}:${line})`);
+  });
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    console.log(`[Electron] Load failed: ${code} ${desc} ${url}`);
+  });
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    console.log(`[Electron] Renderer crashed: ${details.reason}`);
   });
 
   // Load content
