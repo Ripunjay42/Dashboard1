@@ -149,9 +149,6 @@ const Speedometer = ({ value, max = 180 }) => {
       const needleAngleDegrees = (needleAngle * 180 / Math.PI) + 90;
       
       d3.select(needleRef.current.node())
-        .transition()
-        .duration(500)
-        .ease(d3.easeCubicOut)
         .attr('transform', `rotate(${needleAngleDegrees})`);
     }
 
