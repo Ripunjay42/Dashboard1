@@ -121,9 +121,9 @@ source "$VENV_DIR/bin/activate"
 
 # ─── Set Jetson performance mode ─────────────────────────────
 if [ "$IS_JETSON" = true ]; then
-    sudo nvpmodel -m 0 2>/dev/null || true
+    sudo nvpmodel -m 1 2>/dev/null || true   # 0 = 15W, 1 = 25W, 2 = MAXN SUPER
     sudo jetson_clocks 2>/dev/null || true
-    echo -e "${GREEN}  [OK] Jetson MAXN performance mode set${NC}"
+    echo -e "${GREEN}  [OK] Jetson 25W power mode set${NC}"
 fi
 
 # ─── Get device IP ───────────────────────────────────────────

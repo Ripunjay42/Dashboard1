@@ -96,10 +96,10 @@ else
     print_ok "Swap already sufficient (${current_swap}MB)"
 fi
 
-# Max performance
-sudo nvpmodel -m 0 2>/dev/null || true
+# Power mode (Orin Nano: 0 = 15W, 1 = 25W, 2 = MAXN SUPER)
+sudo nvpmodel -m 1 2>/dev/null || true
 sudo jetson_clocks 2>/dev/null || true
-print_ok "Jetson set to MAXN performance mode"
+print_ok "Jetson set to 25W power mode"
 
 # ─── Step 3: Verify CUDA 12.6 ────────────────────────────────
 print_step "Step 3/8 · Verifying CUDA 12.6"
