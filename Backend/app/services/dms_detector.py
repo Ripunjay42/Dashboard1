@@ -617,6 +617,11 @@ class DMSStreamManager:
     def stop(self):
         """Stop DMS detection - FAST for camera switching"""
         print("🛑 Stopping DMS detection...")
+        try:   # DMS left (stop button or another feature took over): stop streaming to the HPC
+            from app.services import live_uplink
+            live_uplink.stop_uplink()
+        except Exception:
+            pass
         
         # PHASE 1: Signal threads to stop
         self.is_running = False

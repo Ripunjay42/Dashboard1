@@ -12,6 +12,19 @@ BACKEND_DIR="$PROJECT_DIR/Backend"
 FRONTEND_DIR="$PROJECT_DIR/frontend"
 VENV_DIR="$BACKEND_DIR/venv"
 
+# ─── Live uplink to the HPC digital twin (DMS mode) ───────────
+# Edit these once. Anything already exported in the environment wins.
+export LIVE_ENABLED="${LIVE_ENABLED:-true}"
+export LIVE_TRANSPORT="${LIVE_TRANSPORT:-ssh}"
+export LIVE_SSH_HOST="${LIVE_SSH_HOST:-10.182.5.170}"
+export LIVE_SSH_PORT="${LIVE_SSH_PORT:-2255}"
+export LIVE_SSH_USER="${LIVE_SSH_USER:-automotive}"
+export LIVE_SSH_KEY="${LIVE_SSH_KEY:-$HOME/.ssh/id_adas}"
+export LIVE_REMOTE_DIR="${LIVE_REMOTE_DIR:-DT/adas_project/live/inbox}"   # "dt/..." if the HPC folder is lower-case
+export LIVE_DEVICE_ID="${LIVE_DEVICE_ID:-rickshaw-1}"
+export LIVE_VEHICLE="${LIVE_VEHICLE:-rickshaw}"
+export LIVE_FPS="${LIVE_FPS:-3}"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'

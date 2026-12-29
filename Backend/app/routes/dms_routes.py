@@ -69,3 +69,10 @@ def video_feed():
 def frame():
     """Single JPEG frame from DMS camera (short-lived request)"""
     return dms_controller.snapshot()
+
+
+@dms_bp.route('/live-status', methods=['GET'])
+def live_status():
+    """State of the uplink that streams DMS data to the HPC digital twin"""
+    from app.services import live_uplink
+    return jsonify(live_uplink.status())

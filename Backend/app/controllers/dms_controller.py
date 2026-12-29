@@ -102,6 +102,11 @@ def start_detection(camera_id):
         # Start detector threads (near-instant, camera already open)
         if manager.start():
             _generation_id += 1
+            try:   # stream frames + driver-behaviour JSON to the HPC digital twin
+                from app.services import live_uplink
+                live_uplink.start_for_dms(manager)
+            except Exception as e:
+                print(f"⚠️ Live uplink not started: {e}")
             print("✅ DMS detection started successfully")
             sys.stdout.flush()
             return {'status': 'success', 'message': 'DMS detection started'}
@@ -128,6 +133,11 @@ def stop_detection():
     
     # Kill MJPEG generators immediately so Flask threads free up
     _generation_id += 1
+    try:
+        from app.services import live_uplink
+        live_uplink.stop_uplink()
+    except Exception:
+        pass
     
     # Prevent concurrent start/stop operations - wait up to 5 seconds
     if not _operation_lock.acquire(blocking=True, timeout=5.0):
