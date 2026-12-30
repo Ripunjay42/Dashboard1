@@ -8,8 +8,11 @@ import FeatureBar from '../components/FeatureBar';
 import StatusBar from '../components/StatusBar';
 import VehicleIndicators from '../components/VehicleIndicators';
 import Car3DView from '../components/Car3DView';
+import DtReportPanel from '../components/DtReportPanel';
+import useDtReports from '../components/useDtReports';
 
 const Dashboard = ({ onSelectUseCase }) => {
+  const dt = useDtReports();
   const [time, setTime] = useState(new Date());
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [activeTab, setActiveTab] = useState('home');
@@ -415,7 +418,7 @@ const Dashboard = ({ onSelectUseCase }) => {
           {/* Main Content Area - Vertically stacked with bars */}
             <div className="flex flex-col items-center gap-2 w-full max-w-[1760px]">
             {/* Top Feature Buttons */}
-            <FeatureBar activeFeature={activeFeature} onFeatureClick={handleFeatureClick} />
+            <FeatureBar activeFeature={activeFeature} onFeatureClick={handleFeatureClick} dt={dt} />
 
             {/* Main Dashboard Container - Meters and Center Display */}
             <div className="flex flex-col lg:flex-row items-center justify-center gap-0 w-full">
@@ -429,6 +432,7 @@ const Dashboard = ({ onSelectUseCase }) => {
                   <div className="bg-gray-950 backdrop-blur-sm border-4 border-gray-700 rounded-3xl overflow-hidden p-2 shadow-2xl w-full" style={{ minHeight: '352px', height: '528px', maxWidth: '990px' }}>
                   <div className="h-full w-full">
                     <div className="bg-gray-950 border-2 rounded-2xl h-full w-full overflow-hidden relative">
+                      {dt.view && <DtReportPanel report={dt.view} onClose={dt.close} />}
                       {/* Show loading overlay during feature transition */}
                       {isSwitching && previousFeature && !activeFeature && (
                         <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-900 z-20">

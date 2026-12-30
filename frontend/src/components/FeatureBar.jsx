@@ -4,11 +4,11 @@ import { GiCarSeat, GiSpeedometer } from 'react-icons/gi';
 import { IoShieldCheckmark } from 'react-icons/io5';
 import { FaCar, FaTruck, FaBus } from 'react-icons/fa';
 import ConfigDropdown from './ConfigDropdown';
-import DtReport from './DtReport';
+import DtChip from './DtChip';
 
 const API_BASE = 'http://localhost:5000/api';
 
-const FeatureBar = ({ activeFeature, onFeatureClick }) => {
+const FeatureBar = ({ activeFeature, onFeatureClick, dt }) => {
 
 
 
@@ -129,7 +129,7 @@ const FeatureBar = ({ activeFeature, onFeatureClick }) => {
             </button>
           ))}
         </div>
-        <DtReport />
+        <DtChip dt={dt} />
       </div>
     </div>
   );
