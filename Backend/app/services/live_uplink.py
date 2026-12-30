@@ -183,6 +183,7 @@ class EvSimulator:
         self._last = now
         cells = [self.volts / _CELLS + o for o in self.offset]
         return {
+            'timestamp': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
             'speed_kmph': round(self.speed * 3.6, 1), 'motor_rpm': round(self.rpm),
             'throttle_pct': round(self.throttle * 100, 1), 'brake_pct': round(self.brake * 100, 1),
             'accel_mps2': round(self.accel, 2), 'steering_deg': round(self.steering, 1),
@@ -192,6 +193,7 @@ class EvSimulator:
             'power_kw': round(self.power_kw, 2), 'regen_kw': round(self.regen_kw, 2),
             'cell_v_min': round(min(cells), 3), 'cell_v_max': round(max(cells), 3),
             'battery_temp_c': round(self.batt_t, 2), 'motor_temp_c': round(self.motor_t, 1),
+            'cell_v': [round(v, 3) for v in cells],
             'aux_12v': round(random.gauss(13.8, 0.05), 2), 'odometer_km': round(self.odo_km, 3),
             'lat': round(self.lat + random.gauss(0, 0.000015), 6),
             'lon': round(self.lon + random.gauss(0, 0.000015), 6), 'heading_deg': round(self.heading, 1),
