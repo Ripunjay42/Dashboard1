@@ -10,7 +10,7 @@ import modelUrl from '../assets/rikshaw.glb?inline';
 
 // The scene is drawn only when it changes (load, resize, or while the vehicle is dragged).
 // There is no animation loop: left alone, it costs the Jetson nothing.
-const SKY = 0x111827;                   // matches the panel background (gray-900)
+const SKY = 0x090d16;                   // matches the home panel background
 const CAMERA_POSITION = [0, 3.4, 7.2];  // behind and above; x = 0 keeps the road straight
 const CAMERA_TARGET = [0, 0.8, -1.4];
 const DRAG_SPEED = 0.01;                // radians of turn per pixel dragged sideways
@@ -37,10 +37,10 @@ const slab = (width, length, material, x, y, z) => {
 };
 
 const buildRoad = () => {
-  const verge = new MeshLambertMaterial({ color: 0x0b1220 });
-  const asphalt = new MeshLambertMaterial({ color: 0x2b3242 });
-  const white = new MeshLambertMaterial({ color: 0xe5e7eb });
-  const yellow = new MeshLambertMaterial({ color: 0xfacc15 });
+  const verge = new MeshLambertMaterial({ color: 0x05080f });
+  const asphalt = new MeshLambertMaterial({ color: 0x1b202c });
+  const white = new MeshLambertMaterial({ color: 0xb9bec8 });
+  const yellow = new MeshLambertMaterial({ color: 0xd4a912 });
 
   const parts = [slab(80, 80, verge, 0, -0.02, -25), slab(8.4, 80, asphalt, 0, 0, -25)];
   parts[1].receiveShadow = true;

@@ -35,6 +35,7 @@ class _Cfg:
     transport = _env('LIVE_TRANSPORT', 'ssh').lower()          # ssh | http | local
     device_id = _env('LIVE_DEVICE_ID', 'rickshaw-1')
     vehicle = _env('LIVE_VEHICLE', 'rickshaw')
+    tel_hz = float(_env('LIVE_TEL_HZ', '1'))                    # vehicle-data messages per second (0 = off)
     fps = float(_env('LIVE_FPS', '3'))                          # frames per second sent
     spool_dir = _env('LIVE_SPOOL_DIR', os.path.join(os.path.expanduser('~'), '.adas_live_spool'))
     spool_max_files = int(_env('LIVE_SPOOL_MAX', '600'))        # per type, oldest dropped first
@@ -96,6 +97,110 @@ class DriverBehaviour:
         return out
 
 
+# ── Dummy electric-vehicle signals (speed, battery, power, thermal, GPS ...) ───
+DT = 0.1                                  # simulation step: 10 Hz
+_MASS, _CDA, _CRR = 1600, 0.70, 0.010
+_WHEEL_R, _RATIO = 0.32, 9.0
+_PACK_KWH, _CELLS, _R_PACK = 40.0, 96, 0.10
+_AMBIENT, _AUX_KW = 30.0, 1.2
+
+
+class EvSimulator:
+    """Simple electric-car model. sample() advances it by the time elapsed and returns the signals."""
+
+    def __init__(self, lat=12.9716, lon=77.5946):
+        self.speed = self.target = self.hold = self.rpm = 0.0       # m/s
+        self.throttle = self.brake = self.accel = 0.0
+        self.soc, self.soh = 80.0, 96.5
+        self.batt_t = self.motor_t = _AMBIENT
+        self.power_kw = self.current = self.regen_kw = 0.0
+        self.volts = self._ocv()
+        self.offset = [random.gauss(0, 0.004) for _ in range(_CELLS)]
+        self.odo_km = 15230.0
+        self.lat, self.lon = lat, lon
+        self.heading = random.uniform(0, 360)
+        self.steering = 0.0
+        self.tyres = [33.0, 33.0, 32.0, 32.0]
+        self.dtc = []
+        self.panic = False
+        self._last = time.monotonic()
+
+    def _ocv(self):
+        return _CELLS * (3.45 + 0.70 * self.soc / 100)
+
+    def _step(self):
+        self.hold -= DT
+        if self.hold <= 0:
+            self.panic = False
+            choices = [20, 35, 50, 60, 80] + ([0] if self.target else [])
+            self.target = random.choice(choices) / 3.6
+            self.hold = random.uniform(8, 20) if self.target else random.uniform(4, 8)
+        if random.random() < 0.0004:                                # sudden hard stop
+            self.target, self.hold, self.panic = 0, 8, True
+        wander = 2 * math.sin(time.monotonic() / 3) if self.target else 0
+        err = self.target + wander - self.speed
+        self.throttle = min(max(err * 0.18 + (0.12 if self.target else 0), 0), 1)
+        self.brake = min(max(-err * 0.15, 0), 1.0 if self.panic else 0.3) if err < -0.5 else 0.0
+        if self.target == 0 and self.speed < 1:
+            self.throttle, self.brake = 0.0, 0.3
+        if self.brake:
+            self.throttle = 0.0
+        motor_f = self.throttle * min(4500, 95000 / max(self.speed, 1))
+        drag = 0.5 * 1.2 * _CDA * self.speed ** 2
+        roll = _CRR * _MASS * 9.81 if self.speed > 0 else 0
+        old = self.speed
+        self.speed = max(self.speed + (motor_f - drag - roll - self.brake * 8000) / _MASS * DT, 0)
+        self.accel = (self.speed - old) / DT
+        self.rpm = self.speed / (2 * math.pi * _WHEEL_R) * 60 * _RATIO
+        drive_kw = motor_f * self.speed / 1000 / 0.90
+        self.regen_kw = 0.0
+        if self.brake and self.speed > 2 and self.soc < 98:
+            self.regen_kw = min(self.brake * 8000 * self.speed / 1000 * 0.65, 50)
+        self.power_kw = drive_kw + _AUX_KW - self.regen_kw
+        self.current = self.power_kw * 1000 / self.volts
+        self.volts = self._ocv() - self.current * _R_PACK
+        self.soc = min(max(self.soc - self.power_kw * DT / 3600 / (_PACK_KWH * self.soh / 100) * 100, 0), 100)
+        self.batt_t += (self.current ** 2 * _R_PACK / 250000 - (self.batt_t - _AMBIENT) * 0.0008) * DT
+        self.motor_t += (abs(drive_kw - self.regen_kw) * 0.012 - (self.motor_t - _AMBIENT) * 0.008) * DT
+        dist = self.speed * DT
+        self.odo_km += dist / 1000
+        if self.speed > 1:
+            self.steering = self.steering * 0.97 + random.gauss(0, 1.5)
+            self.heading = (self.heading + self.steering * dist * 0.02) % 360
+        else:
+            self.steering *= 0.9
+        h = math.radians(self.heading)
+        self.lat += dist * math.cos(h) / 111320
+        self.lon += dist * math.sin(h) / (111320 * math.cos(math.radians(self.lat)))
+        self.tyres[2] -= 0.0005 * DT
+        if not self.dtc and random.random() < 0.00005:
+            self.dtc.append('P0A80')                               # battery pack degradation
+
+    def sample(self):
+        now = time.monotonic()
+        for _ in range(max(1, min(50, round((now - self._last) / DT)))):
+            self._step()
+        self._last = now
+        cells = [self.volts / _CELLS + o for o in self.offset]
+        return {
+            'speed_kmph': round(self.speed * 3.6, 1), 'motor_rpm': round(self.rpm),
+            'throttle_pct': round(self.throttle * 100, 1), 'brake_pct': round(self.brake * 100, 1),
+            'accel_mps2': round(self.accel, 2), 'steering_deg': round(self.steering, 1),
+            'soc_pct': round(self.soc, 2), 'soh_pct': self.soh,
+            'range_km': round(self.soc / 100 * _PACK_KWH * self.soh / 100 / 0.14),
+            'pack_v': round(self.volts, 1), 'pack_current_a': round(self.current, 1),
+            'power_kw': round(self.power_kw, 2), 'regen_kw': round(self.regen_kw, 2),
+            'cell_v_min': round(min(cells), 3), 'cell_v_max': round(max(cells), 3),
+            'battery_temp_c': round(self.batt_t, 2), 'motor_temp_c': round(self.motor_t, 1),
+            'aux_12v': round(random.gauss(13.8, 0.05), 2), 'odometer_km': round(self.odo_km, 3),
+            'lat': round(self.lat + random.gauss(0, 0.000015), 6),
+            'lon': round(self.lon + random.gauss(0, 0.000015), 6), 'heading_deg': round(self.heading, 1),
+            'tyre_fl': round(self.tyres[0], 1), 'tyre_fr': round(self.tyres[1], 1),
+            'tyre_rl': round(self.tyres[2], 1), 'tyre_rr': round(self.tyres[3], 1),
+            'dtc': ';'.join(self.dtc),
+        }
+
+
 # ── Transports ──────────────────────────────────────────────────────────────────
 class _Transport:
     def send(self, jpg_path, json_path, seq):  # raise on failure
@@ -112,6 +217,8 @@ class _LocalTransport(_Transport):
 
     def send(self, jpg_path, json_path, seq):
         for src in (jpg_path, json_path):                     # json last
+            if not os.path.exists(src):
+                continue
             tmp = os.path.join(self.dest, '.' + os.path.basename(src) + '.part')
             shutil.copyfile(src, tmp)
             os.replace(tmp, os.path.join(self.dest, os.path.basename(src)))
@@ -124,13 +231,20 @@ class _HttpTransport(_Transport):
         self.cfg = cfg
 
     def send(self, jpg_path, json_path, seq):
-        with open(jpg_path, 'rb') as fj, open(json_path, 'rb') as fm:
-            r = self.s.post(
-                self.cfg.http_url,
-                headers={'X-Device-Token': self.cfg.http_token, 'X-Device-Id': self.cfg.device_id},
-                files={'image': (os.path.basename(jpg_path), fj, 'image/jpeg'),
-                       'meta': (os.path.basename(json_path), fm, 'application/json')},
-                timeout=8)
+        has_img = os.path.exists(jpg_path)
+        with open(json_path, 'rb') as fm:
+            files = {'meta': (os.path.basename(json_path), fm, 'application/json')}
+            fj = open(jpg_path, 'rb') if has_img else None
+            if fj:
+                files['image'] = (os.path.basename(jpg_path), fj, 'image/jpeg')
+            try:
+                r = self.s.post(
+                    self.cfg.http_url,
+                    headers={'X-Device-Token': self.cfg.http_token, 'X-Device-Id': self.cfg.device_id},
+                    files=files, timeout=8)
+            finally:
+                if fj:
+                    fj.close()
         r.raise_for_status()
 
 
@@ -169,6 +283,8 @@ class _SshTransport(_Transport):
             if self.sftp is None:
                 self._connect()
             for src in (jpg_path, json_path):                 # json last
+                if not os.path.exists(src):
+                    continue
                 name = os.path.basename(src)
                 tmp = f"{self.remote}/.{name}.part"
                 self.sftp.put(src, tmp)
@@ -203,6 +319,8 @@ class LiveUplink:
         self._cap = None
         self._send = None
         self.behaviour = DriverBehaviour()
+        self.ev = EvSimulator()
+        self._seq_lock = threading.Lock()
         self.seq = int(time.time() * 10) % 10_000_000
         self.sent = 0
         self.failed = 0
@@ -220,13 +338,15 @@ class LiveUplink:
                 jpg = self.get_frame()
                 if jpg:
                     real = self.get_status() if self.get_status else None
-                    self.seq += 1
+                    with self._seq_lock:
+                        self.seq += 1
+                        seq = self.seq
                     base = f"{self.seq:010d}"
                     meta = {
                         'schema': SCHEMA,
                         'device_id': self.cfg.device_id,
                         'vehicle': self.cfg.vehicle,
-                        'seq': self.seq,
+                        'seq': seq,
                         'ts': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
                         'type': 'dms',
                         'payload': self.behaviour.sample(real),
@@ -241,6 +361,29 @@ class LiveUplink:
                     self._trim()
             except Exception as e:
                 self.last_error = f'capture: {e}'
+            self._stop.wait(max(0.0, nxt - time.time()))
+
+    # vehicle data: one JSON per tick (no image), same spool and uploader as the frames
+    def _telemetry_loop(self):
+        os.makedirs(self.dir, exist_ok=True)
+        period = 1.0 / self.cfg.tel_hz
+        nxt = time.time()
+        while not self._stop.is_set():
+            nxt += period
+            try:
+                with self._seq_lock:
+                    self.seq += 1
+                    seq = self.seq
+                base = f"{seq:010d}"
+                meta = {'schema': SCHEMA, 'device_id': self.cfg.device_id, 'vehicle': self.cfg.vehicle, 'seq': seq,
+                        'ts': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
+                        'type': 'telemetry', 'payload': self.ev.sample()}
+                tmp = os.path.join(self.dir, f'.{base}.json.tmp')
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump(meta, f)
+                os.replace(tmp, os.path.join(self.dir, f'{base}.json'))
+            except Exception as e:
+                self.last_error = f'telemetry: {e}'
             self._stop.wait(max(0.0, nxt - time.time()))
 
     def _trim(self):
@@ -305,6 +448,8 @@ class LiveUplink:
         self._stop.clear()
         self._threads = [threading.Thread(target=self._capture_loop, daemon=True, name='live-capture'),
                          threading.Thread(target=self._upload_loop, daemon=True, name='live-upload')]
+        if self.cfg.tel_hz > 0:
+            self._threads.append(threading.Thread(target=self._telemetry_loop, daemon=True, name='live-telemetry'))
         for t in self._threads:
             t.start()
         print(f'📡 Live uplink started ({self.cfg.transport}, {self.cfg.fps} fps, device {self.cfg.device_id})')

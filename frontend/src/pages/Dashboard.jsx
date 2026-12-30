@@ -426,9 +426,9 @@ const Dashboard = ({ onSelectUseCase }) => {
 
               {/* Center Display - Responsive */}
                 <div className="w-full max-w-[880px] shrink-0 flex justify-center">
-                  <div className="bg-gray-900/90 backdrop-blur-sm border-4 border-gray-700 rounded-3xl overflow-hidden p-2 shadow-2xl w-full" style={{ minHeight: '352px', height: '528px', maxWidth: '990px' }}>
+                  <div className="bg-gray-950 backdrop-blur-sm border-4 border-gray-700 rounded-3xl overflow-hidden p-2 shadow-2xl w-full" style={{ minHeight: '352px', height: '528px', maxWidth: '990px' }}>
                   <div className="h-full w-full">
-                    <div className="bg-gray-900 border-2 rounded-2xl h-full w-full overflow-hidden relative">
+                    <div className="bg-gray-950 border-2 rounded-2xl h-full w-full overflow-hidden relative">
                       {/* Show loading overlay during feature transition */}
                       {isSwitching && previousFeature && !activeFeature && (
                         <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-900 z-20">

@@ -11,7 +11,7 @@ const Car3DView = ({ pirAlert = 0 }) => {
   const handleModelError = useCallback(() => setModelFailed(true), []);
 
   return (
-    <div className="h-full w-full flex items-center justify-center relative bg-gray-900 overflow-hidden">
+    <div className="h-full w-full flex items-center justify-center relative bg-[#090d16] overflow-hidden">
       
       {modelFailed ? (
         <>
