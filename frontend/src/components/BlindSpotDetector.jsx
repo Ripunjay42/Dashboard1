@@ -173,7 +173,7 @@ const BlindSpotDetector = ({ onBack }) => {
       </div>
 
       {/* Video Feed Container */}
-      <div className="flex-1 flex gap-2 bg-black rounded-lg overflow-hidden relative">
+      <div className="flex-1 flex gap-2 bg-black rounded-2xl overflow-hidden relative">
         {loading && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-10">
             <div className="animate-spin rounded-full h-12 w-12 border-4 border-cyan-500 border-t-transparent mb-4"></div>
@@ -198,7 +198,7 @@ const BlindSpotDetector = ({ onBack }) => {
         {!loading && !error && (
           <>
             {/* Left Section - Shows feed when viewMode is 'left' or 'both' */}
-            <div className="flex-1 relative border-2 border-gray-700 rounded-lg overflow-hidden">
+            <div className="flex-1 relative border-2 border-gray-700 rounded-2xl overflow-hidden">
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">LEFT MIRROR</span>
               </div>
@@ -206,7 +206,7 @@ const BlindSpotDetector = ({ onBack }) => {
                 <img
                   ref={leftImgRef}
                   alt="Left Blind Spot Feed"
-                  className="w-full h-full object-contain"
+                  className="absolute inset-0 m-auto max-w-full max-h-full rounded-2xl"
                   style={{ display: 'block' }}
                 />
               ) : (
@@ -230,7 +230,7 @@ const BlindSpotDetector = ({ onBack }) => {
             </div>
 
             {/* Right Section - Shows feed when viewMode is 'right' or 'both' */}
-            <div className="flex-1 relative border-2 border-gray-700 rounded-lg overflow-hidden">
+            <div className="flex-1 relative border-2 border-gray-700 rounded-2xl overflow-hidden">
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">RIGHT MIRROR</span>
               </div>
@@ -238,7 +238,7 @@ const BlindSpotDetector = ({ onBack }) => {
                 <img
                   ref={rightImgRef}
                   alt="Right Blind Spot Feed"
-                  className="w-full h-full object-contain"
+                  className="absolute inset-0 m-auto max-w-full max-h-full rounded-2xl"
                   style={{ display: 'block' }}
                 />
               ) : (

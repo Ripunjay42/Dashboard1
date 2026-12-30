@@ -9,6 +9,8 @@ export default defineConfig({
   ],
   // Use relative paths so Electron can load from file:// protocol
   base: './',
+  // Treat 3D models as files, not JavaScript
+  assetsInclude: ['**/*.glb'],
   server: {
     host: '0.0.0.0',
     port: 5173,

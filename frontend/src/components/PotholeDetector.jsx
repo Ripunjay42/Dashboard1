@@ -173,7 +173,7 @@ const PotholeDetector = ({ onBack }) => {
       </div>
 
       {/* Video Feed Container */}
-      <div className="flex-1 flex items-center justify-center gap-4 bg-black rounded-lg overflow-hidden relative p-2">
+      <div className="flex-1 flex items-center justify-center gap-4 bg-black rounded-2xl overflow-hidden relative p-2">
         {loading && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-10">
             <div className="animate-spin rounded-full h-12 w-12 border-4 border-orange-500 border-t-transparent mb-4"></div>
@@ -198,7 +198,7 @@ const PotholeDetector = ({ onBack }) => {
         {!loading && !error && (
           <>
             {/* Top Section - Shows feed when viewMode is 'top' or 'both' */}
-            <div className="flex-1 relative border-2 border-gray-700 rounded-lg overflow-hidden">
+            <div className="flex-1 relative border-2 border-gray-700 rounded-2xl overflow-hidden">
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">TOP VIEW</span>
               </div>
@@ -206,7 +206,7 @@ const PotholeDetector = ({ onBack }) => {
                 <img
                   ref={topImgRef}
                   alt="Top Camera - Pothole Detection"
-                  className="w-full h-full object-contain"
+                  className="absolute inset-0 m-auto max-w-full max-h-full rounded-2xl"
                   style={{ display: 'block' }}
                 />
               ) : (
@@ -230,7 +230,7 @@ const PotholeDetector = ({ onBack }) => {
             </div>
 
             {/* Bottom Section - Shows feed when viewMode is 'bottom' or 'both' */}
-            <div className="flex-1 relative border-2 border-gray-700 rounded-lg overflow-hidden">
+            <div className="flex-1 relative border-2 border-gray-700 rounded-2xl overflow-hidden">
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">BOTTOM VIEW</span>
               </div>
@@ -238,7 +238,7 @@ const PotholeDetector = ({ onBack }) => {
                 <img
                   ref={bottomImgRef}
                   alt="Bottom Camera - Pothole Detection"
-                  className="w-full h-full object-contain"
+                  className="absolute inset-0 m-auto max-w-full max-h-full rounded-2xl"
                   style={{ display: 'block' }}
                 />
               ) : (

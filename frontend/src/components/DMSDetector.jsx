@@ -116,7 +116,7 @@ const DMSDetector = ({ onBack }) => {
       </div>
 
       {/* Video Feed Container */}
-      <div className="flex-1 flex items-center justify-center bg-black rounded-lg overflow-hidden relative">
+      <div className="flex-1 flex items-center justify-center bg-black rounded-2xl overflow-hidden relative">
         {loading && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-10">
             <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent mb-4"></div>
@@ -144,7 +144,7 @@ const DMSDetector = ({ onBack }) => {
               <img
                 ref={imgRef}
                 alt="DMS Detection Feed"
-                className="max-w-full max-h-full object-contain"
+                className="absolute inset-0 m-auto max-w-full max-h-full rounded-2xl"
                 style={{ display: 'block' }}
               />
             )}
