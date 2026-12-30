@@ -8,7 +8,6 @@ import FeatureBar from '../components/FeatureBar';
 import StatusBar from '../components/StatusBar';
 import VehicleIndicators from '../components/VehicleIndicators';
 import Car3DView from '../components/Car3DView';
-import DtReport from '../components/DtReport';
 
 const Dashboard = ({ onSelectUseCase }) => {
   const [time, setTime] = useState(new Date());
@@ -388,7 +387,6 @@ const Dashboard = ({ onSelectUseCase }) => {
 
   return (
     <div className="min-h-screen bg-black flex items-center justify-center p-2 sm:p-4">
-      <DtReport />
       {/* Oval Dashboard Container */}
     <div className="relative w-full max-w-[1320px] aspect-16/8">
         {/* Outer Decorative Border with Car Dashboard Shape */}

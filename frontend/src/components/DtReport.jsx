@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { MdInsights, MdClose } from 'react-icons/md';
 import { useSocketStatus } from '../hooks/useSocket';
 
@@ -72,14 +73,14 @@ const DtReport = () => {
     <>
       {reports.length > 0 && !toast && (
         <button onClick={() => open(reports[0])} title="Analytics from the digital twin"
-          className="fixed top-3 right-3 z-50 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-cyan-300 bg-gray-900/90 border border-gray-700 hover:border-cyan-500/60 backdrop-blur-sm shadow-lg transition-colors">
+          className="absolute right-3 top-1/2 -translate-y-1/2 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-cyan-300 bg-gray-800 border border-gray-600 hover:border-cyan-500/60 transition-colors">
           <MdInsights className="w-4 h-4" />Analytics
           {unread > 0 && <span className="ml-0.5 min-w-4 h-4 px-1 rounded-full bg-cyan-500 text-black text-[10px] leading-4 text-center">{unread}</span>}
         </button>
       )}
 
       {toast && (
-        <div className="fixed top-3 right-3 z-50 w-72 rounded-2xl bg-gray-900/95 border border-cyan-500/40 shadow-2xl shadow-cyan-500/10 backdrop-blur-sm p-3 flex items-start gap-3"
+        <div className="absolute right-2 top-full mt-2 z-50 w-72 rounded-2xl bg-gray-900/95 border border-cyan-500/40 shadow-2xl shadow-cyan-500/10 backdrop-blur-sm p-3 flex items-start gap-3"
           style={{ animation: 'dt-toast .35s ease-out' }}>
           <div className="w-9 h-9 rounded-xl bg-cyan-500/15 flex items-center justify-center shrink-0"><MdInsights className="w-5 h-5 text-cyan-300" /></div>
           <div className="min-w-0 flex-1">
@@ -91,7 +92,7 @@ const DtReport = () => {
         </div>
       )}
 
-      {v && (
+      {v && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setView(null)} style={{ animation: 'dt-fade .2s ease-out' }}>
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md max-h-[92vh] overflow-auto rounded-3xl bg-gray-900/95 border-2 border-gray-700 shadow-2xl p-5 flex flex-col gap-3">
             <div className="flex items-center gap-2">
@@ -144,7 +145,8 @@ const DtReport = () => {
               ))}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       <style>{`

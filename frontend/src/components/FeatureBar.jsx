@@ -4,6 +4,7 @@ import { GiCarSeat, GiSpeedometer } from 'react-icons/gi';
 import { IoShieldCheckmark } from 'react-icons/io5';
 import { FaCar, FaTruck, FaBus } from 'react-icons/fa';
 import ConfigDropdown from './ConfigDropdown';
+import DtReport from './DtReport';
 
 const API_BASE = 'http://localhost:5000/api';
 
@@ -69,7 +70,7 @@ const FeatureBar = ({ activeFeature, onFeatureClick }) => {
   return (
     <div className="relative w-full max-w-[800px] mx-auto">
       {/* Main Feature Bar */}
-      <div className="bg-gray-950 backdrop-blur-sm border-2 border-gray-700 rounded-3xl px-1 sm:px-1 py-2 sm:py-3 shadow-xl">
+      <div className="relative bg-gray-950 backdrop-blur-sm border-2 border-gray-700 rounded-3xl px-1 sm:px-1 py-2 sm:py-3 shadow-xl">
         <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1">
           {/* Home Button */}
           <button
@@ -128,6 +129,7 @@ const FeatureBar = ({ activeFeature, onFeatureClick }) => {
             </button>
           ))}
         </div>
+        <DtReport />
       </div>
     </div>
   );
