@@ -198,7 +198,7 @@ const PotholeDetector = ({ onBack }) => {
         {!loading && !error && (
           <>
             {/* Top Section - Shows feed when viewMode is 'top' or 'both' */}
-            <div className="flex-1 relative border-2 border-gray-700 rounded-2xl overflow-hidden">
+            <div className="flex-1 self-stretch relative border-2 border-gray-700 rounded-2xl overflow-hidden">
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">TOP VIEW</span>
               </div>
@@ -230,7 +230,7 @@ const PotholeDetector = ({ onBack }) => {
             </div>
 
             {/* Bottom Section - Shows feed when viewMode is 'bottom' or 'both' */}
-            <div className="flex-1 relative border-2 border-gray-700 rounded-2xl overflow-hidden">
+            <div className="flex-1 self-stretch relative border-2 border-gray-700 rounded-2xl overflow-hidden">
               <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">BOTTOM VIEW</span>
               </div>
