@@ -1,8 +1,15 @@
-import React from 'react';
+import React, { lazy, Suspense, useCallback, useState } from 'react';
 import { MdWarning } from 'react-icons/md';
 import carImage from '../assets/car_3d.png';
 
+// Loaded separately so three.js and the model don't slow down the first paint
+const VehicleModel = lazy(() => import('./VehicleModel'));
+
 const Car3DView = ({ pirAlert = 0 }) => {
+  // Fall back to the flat picture if WebGL or the model is unavailable
+  const [modelFailed, setModelFailed] = useState(false);
+  const handleModelError = useCallback(() => setModelFailed(true), []);
+
   return (
     <div className="h-full w-full flex items-center justify-center relative bg-gray-900 overflow-hidden">
       
@@ -118,13 +125,15 @@ const Car3DView = ({ pirAlert = 0 }) => {
           }}
         ></div>
         
-        {/* Car Image */}
-        <div className="relative">
-          <img 
-            src={carImage} 
-            alt="Vehicle View" 
-            className="w-auto h-24 sm:h-28 lg:h-[115px] object-contain relative z-10"
-          />
+        {/* Vehicle model (turns horizontally on its own) */}
+        <div className="relative z-10 flex items-center justify-center w-[320px] h-[220px]">
+          {modelFailed ? (
+            <img src={carImage} alt="Vehicle View" className="w-auto h-24 sm:h-28 lg:h-[115px] object-contain" />
+          ) : (
+            <Suspense fallback={null}>
+              <VehicleModel onError={handleModelError} />
+            </Suspense>
+          )}
         </div>
       </div>
 
