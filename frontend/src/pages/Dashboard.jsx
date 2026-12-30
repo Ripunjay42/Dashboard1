@@ -9,6 +9,7 @@ import StatusBar from '../components/StatusBar';
 import VehicleIndicators from '../components/VehicleIndicators';
 import Car3DView from '../components/Car3DView';
 import DtReportPanel from '../components/DtReportPanel';
+import DtAlert from '../components/DtAlert';
 import useDtReports from '../components/useDtReports';
 
 const Dashboard = ({ onSelectUseCase }) => {
@@ -433,6 +434,7 @@ const Dashboard = ({ onSelectUseCase }) => {
                   <div className="h-full w-full">
                     <div className="bg-gray-950 border-2 rounded-2xl h-full w-full overflow-hidden relative">
                       {dt.view && <DtReportPanel report={dt.view} onClose={dt.close} />}
+                      <DtAlert report={dt.toast} lower={pirAlert === 1 && !activeFeature} />
                       {/* Show loading overlay during feature transition */}
                       {isSwitching && previousFeature && !activeFeature && (
                         <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-900 z-20">
