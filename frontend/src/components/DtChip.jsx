@@ -6,13 +6,11 @@ const scoreColor = (s) => (s >= 85 ? '#34d399' : s >= 65 ? '#22d3ee' : s >= 40 ?
 /** Analytics chip (right end of the feature bar) and the small "new analytics" card under it. */
 const DtChip = ({ dt }) => (
   <>
-    {dt.reports.length > 0 && !dt.toast && (
-      <button onClick={() => dt.open(dt.reports[0])} title="Analytics from the digital twin"
-        className="absolute right-3 top-1/2 -translate-y-1/2 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-cyan-300 bg-gray-800 border border-gray-600 hover:border-cyan-500/60 transition-colors">
-        <MdInsights className="w-4 h-4" />Analytics
-        {dt.unread > 0 && <span className="ml-0.5 min-w-4 h-4 px-1 rounded-full bg-cyan-500 text-black text-[10px] leading-4 text-center">{dt.unread}</span>}
-      </button>
-    )}
+    <button onClick={() => dt.reports.length && dt.open(dt.reports[0])} title={dt.reports.length ? 'Analytics from the digital twin' : 'No analytics received yet'}
+      className={`absolute right-3 top-1/2 -translate-y-1/2 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${dt.reports.length ? 'text-cyan-300 bg-gray-800 border-gray-600 hover:border-cyan-500/60' : 'text-gray-500 bg-gray-900 border-gray-800 cursor-default'}`}>
+      <MdInsights className="w-4 h-4" />Analytics
+      {dt.unread > 0 && <span className="ml-0.5 min-w-4 h-4 px-1 rounded-full bg-cyan-500 text-black text-[10px] leading-4 text-center animate-pulse">{dt.unread}</span>}
+    </button>
     {dt.toast && (
       <div className="absolute right-2 top-full mt-2 z-50 w-72 rounded-2xl bg-gray-900/95 border border-cyan-500/40 shadow-2xl shadow-cyan-500/10 backdrop-blur-sm p-3 flex items-start gap-3"
         style={{ animation: 'dt-toast .35s ease-out' }}>

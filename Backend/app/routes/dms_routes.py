@@ -90,3 +90,11 @@ def dt_reports_read():
     from app.services import live_uplink
     live_uplink.mark_reports_read()
     return jsonify({'status': 'success'})
+
+
+# start collecting analytics reports from the HPC as soon as the backend is up (works in every mode)
+try:
+    from app.services import live_uplink as _lu
+    _lu.start_report_listener()
+except Exception as _e:
+    print(f'report listener not started: {_e}')

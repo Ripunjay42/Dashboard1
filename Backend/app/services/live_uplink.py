@@ -420,6 +420,46 @@ def mark_reports_read():
         _save_reports()
 
 
+_listener = None
+
+
+def _report_listener(stop):
+    """Checks the HPC outbox every second (own connection) for analytics reports, whatever mode the dashboard is in."""
+    tr = None
+    wait = 1.0
+    while not stop.is_set():
+        try:
+            if tr is None:
+                tr = _make_transport(_Cfg)
+            for rep in tr.fetch_reports():
+                add_report(rep)
+            wait = 1.0
+        except Exception as e:
+            print(f'reports: {e}')
+            try:
+                tr and tr.close()
+            except Exception:
+                pass
+            tr = None
+            wait = min(10.0, wait * 2)
+        stop.wait(wait)
+    if tr:
+        tr.close()
+
+
+def start_report_listener():
+    """Called once at start-up. Safe to call again."""
+    global _listener
+    if not _Cfg.enabled or _listener is not None:
+        return
+    if _Cfg.transport == 'ssh' and not (_Cfg.ssh_host and _Cfg.ssh_user):
+        return                                      # uplink not configured on this machine
+    stop = threading.Event()
+    threading.Thread(target=_report_listener, args=(stop,), daemon=True, name='live-reports').start()
+    _listener = stop
+    print('📨 Listening for analytics reports from the digital twin')
+
+
 # ── The uplink ──────────────────────────────────────────────────────────────────
 class LiveUplink:
     def __init__(self, get_frame, get_status=None):
@@ -505,29 +545,6 @@ class LiveUplink:
                 self.last_error = f'telemetry: {e}'
             self._stop.wait(max(0.0, nxt - time.time()))
 
-    # analytics reports from the digital twin: its own connection, checked every few seconds
-    def _report_loop(self):
-        tr = None
-        backoff = 3.0
-        while not self._stop.is_set():
-            try:
-                if tr is None:
-                    tr = _make_transport(self.cfg)
-                for rep in tr.fetch_reports():
-                    add_report(rep)
-                backoff = 3.0
-            except Exception as e:
-                self.last_error = f'reports: {e}'
-                try:
-                    tr and tr.close()
-                except Exception:
-                    pass
-                tr = None
-                backoff = min(30.0, backoff * 2)
-            self._stop.wait(backoff)
-        if tr:
-            tr.close()
-
     def _trim(self):
         names = sorted(n for n in os.listdir(self.dir) if n.endswith('.json') and not n.startswith('.'))
         for n in names[:max(0, len(names) - self.cfg.spool_max_files)]:
@@ -590,7 +607,6 @@ class LiveUplink:
         self._stop.clear()
         self._threads = [threading.Thread(target=self._capture_loop, daemon=True, name='live-capture'),
                          threading.Thread(target=self._upload_loop, daemon=True, name='live-upload')]
-        self._threads.append(threading.Thread(target=self._report_loop, daemon=True, name='live-reports'))
         if self.cfg.tel_hz > 0:
             self._threads.append(threading.Thread(target=self._telemetry_loop, daemon=True, name='live-telemetry'))
         for t in self._threads:
