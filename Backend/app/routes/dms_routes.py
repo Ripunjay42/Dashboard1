@@ -76,3 +76,17 @@ def live_status():
     """State of the uplink that streams DMS data to the HPC digital twin"""
     from app.services import live_uplink
     return jsonify(live_uplink.status())
+
+
+@dms_bp.route('/reports', methods=['GET'])
+def dt_reports():
+    """Analytics reports sent by the HPC digital twin (newest first)"""
+    from app.services import live_uplink
+    return jsonify({'reports': live_uplink.list_reports()})
+
+
+@dms_bp.route('/reports/read', methods=['POST'])
+def dt_reports_read():
+    from app.services import live_uplink
+    live_uplink.mark_reports_read()
+    return jsonify({'status': 'success'})

@@ -50,6 +50,9 @@ class _Cfg:
     http_token = _env('LIVE_HTTP_TOKEN', '')
     # local
     local_dir = _env('LIVE_LOCAL_DIR', '')
+    # where the digital twin leaves analytics reports for this vehicle (default: sibling 'outbox' of the inbox)
+    remote_outbox = _env('LIVE_REMOTE_OUTBOX', '')
+    local_outbox = _env('LIVE_LOCAL_OUTBOX', '')
 
 
 # ── Dummy driver-behaviour generator ────────────────────────────────────────────
@@ -208,12 +211,16 @@ class _Transport:
     def send(self, jpg_path, json_path, seq):  # raise on failure
         raise NotImplementedError
 
+    def fetch_reports(self):  # -> list of dicts (and removes them from the HPC)
+        return []
+
     def close(self):
         pass
 
 
 class _LocalTransport(_Transport):
     def __init__(self, cfg):
+        self.cfg = cfg
         self.dest = os.path.join(cfg.local_dir, cfg.device_id)
         os.makedirs(self.dest, exist_ok=True)
 
@@ -224,6 +231,23 @@ class _LocalTransport(_Transport):
             tmp = os.path.join(self.dest, '.' + os.path.basename(src) + '.part')
             shutil.copyfile(src, tmp)
             os.replace(tmp, os.path.join(self.dest, os.path.basename(src)))
+
+
+    def fetch_reports(self):
+        cfg = self.cfg
+        box = cfg.local_outbox or os.path.join(os.path.dirname(cfg.local_dir.rstrip('/\\')), 'outbox')
+        box = os.path.join(box, cfg.device_id)
+        out = []
+        for n in sorted(os.listdir(box)) if os.path.isdir(box) else []:
+            if n.endswith('.json') and not n.startswith('.'):
+                p = os.path.join(box, n)
+                try:
+                    with open(p, encoding='utf-8') as f:
+                        out.append(json.load(f))
+                    os.remove(p)
+                except Exception:
+                    pass
+        return out
 
 
 class _HttpTransport(_Transport):
@@ -248,6 +272,12 @@ class _HttpTransport(_Transport):
                 if fj:
                     fj.close()
         r.raise_for_status()
+
+    def fetch_reports(self):
+        r = self.s.get(self.cfg.http_url.rsplit('/', 1)[0] + '/outbox', timeout=8,
+                       headers={'X-Device-Token': self.cfg.http_token, 'X-Device-Id': self.cfg.device_id})
+        r.raise_for_status()
+        return r.json().get('reports', [])
 
 
 class _SshTransport(_Transport):
@@ -295,6 +325,30 @@ class _SshTransport(_Transport):
             self.close()                                       # reconnect on next attempt
             raise
 
+    def fetch_reports(self):
+        try:
+            if self.sftp is None:
+                self._connect()
+            box = self.cfg.remote_outbox or (self.cfg.remote_dir.rstrip('/').rsplit('/inbox', 1)[0] + '/outbox')
+            box = f"{box.rstrip('/')}/{self.cfg.device_id}"
+            try:
+                names = sorted(n for n in self.sftp.listdir(box) if n.endswith('.json') and not n.startswith('.'))
+            except IOError:
+                return []                                   # nothing sent yet
+            out = []
+            for n in names:
+                with self.sftp.open(f"{box}/{n}", 'rb') as f:
+                    data = f.read()
+                try:
+                    out.append(json.loads(data.decode('utf-8')))
+                except ValueError:
+                    pass
+                self.sftp.remove(f"{box}/{n}")
+            return out
+        except Exception:
+            self.close()
+            raise
+
     def close(self):
         try:
             if self.ssh:
@@ -309,6 +363,61 @@ def _make_transport(cfg):
     if cfg.transport == 'http':
         return _HttpTransport(cfg)
     return _SshTransport(cfg)
+
+
+# ── Reports sent by the digital twin (analytics) ────────────────────────────────
+_REPORTS_FILE = os.path.join(_Cfg.spool_dir, 'dt_reports.json')
+_reports = []
+_reports_lock = threading.Lock()
+
+
+def _load_reports():
+    try:
+        with open(_REPORTS_FILE, encoding='utf-8') as f:
+            _reports[:] = json.load(f)[:20]
+    except Exception:
+        pass
+
+
+_load_reports()
+
+
+def _save_reports():
+    try:
+        os.makedirs(os.path.dirname(_REPORTS_FILE), exist_ok=True)
+        with open(_REPORTS_FILE, 'w', encoding='utf-8') as f:
+            json.dump(_reports, f)
+    except Exception:
+        pass
+
+
+def add_report(rep):
+    """Store a report from the digital twin (newest first) and tell the dashboard."""
+    rep = dict(rep, id=str(rep.get('sent_at') or time.time()), read=False)
+    with _reports_lock:
+        if any(r.get('id') == rep['id'] for r in _reports):
+            return
+        _reports.insert(0, rep)
+        del _reports[20:]
+        _save_reports()
+    try:
+        from app.services.camera_manager import emit_ws_event
+        emit_ws_event('dt_report', rep)
+    except Exception:
+        pass
+    print(f"📨 Analytics report received from the digital twin (score {rep.get('score', {}).get('value')})")
+
+
+def list_reports():
+    with _reports_lock:
+        return list(_reports)
+
+
+def mark_reports_read():
+    with _reports_lock:
+        for r in _reports:
+            r['read'] = True
+        _save_reports()
 
 
 # ── The uplink ──────────────────────────────────────────────────────────────────
@@ -337,9 +446,13 @@ class LiveUplink:
         while not self._stop.is_set():
             nxt += period
             try:
+                real = self.get_status() if self.get_status else None
+                # send only while a face is detected (no driver in view = nothing to report)
+                if real is not None and not real.get('face_detected', True):
+                    self._stop.wait(max(0.0, nxt - time.time()))
+                    continue
                 jpg = self.get_frame()
                 if jpg:
-                    real = self.get_status() if self.get_status else None
                     with self._seq_lock:
                         self.seq += 1
                         seq = self.seq
@@ -373,6 +486,10 @@ class LiveUplink:
         while not self._stop.is_set():
             nxt += period
             try:
+                real = self.get_status() if self.get_status else None
+                if real is not None and not real.get('face_detected', True):    # no face: send nothing
+                    self._stop.wait(max(0.0, nxt - time.time()))
+                    continue
                 with self._seq_lock:
                     self.seq += 1
                     seq = self.seq
@@ -387,6 +504,29 @@ class LiveUplink:
             except Exception as e:
                 self.last_error = f'telemetry: {e}'
             self._stop.wait(max(0.0, nxt - time.time()))
+
+    # analytics reports from the digital twin: its own connection, checked every few seconds
+    def _report_loop(self):
+        tr = None
+        backoff = 3.0
+        while not self._stop.is_set():
+            try:
+                if tr is None:
+                    tr = _make_transport(self.cfg)
+                for rep in tr.fetch_reports():
+                    add_report(rep)
+                backoff = 3.0
+            except Exception as e:
+                self.last_error = f'reports: {e}'
+                try:
+                    tr and tr.close()
+                except Exception:
+                    pass
+                tr = None
+                backoff = min(30.0, backoff * 2)
+            self._stop.wait(backoff)
+        if tr:
+            tr.close()
 
     def _trim(self):
         names = sorted(n for n in os.listdir(self.dir) if n.endswith('.json') and not n.startswith('.'))
@@ -450,6 +590,7 @@ class LiveUplink:
         self._stop.clear()
         self._threads = [threading.Thread(target=self._capture_loop, daemon=True, name='live-capture'),
                          threading.Thread(target=self._upload_loop, daemon=True, name='live-upload')]
+        self._threads.append(threading.Thread(target=self._report_loop, daemon=True, name='live-reports'))
         if self.cfg.tel_hz > 0:
             self._threads.append(threading.Thread(target=self._telemetry_loop, daemon=True, name='live-telemetry'))
         for t in self._threads:

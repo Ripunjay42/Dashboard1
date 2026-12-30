@@ -149,6 +149,7 @@ class DMSDetector:
         ear_value = 0.0
         yawn_value = 0.0
         current_time = time.time()
+        self.face_detected = bool(results.multi_face_landmarks)   # read by the HPC live uplink
         
         if results.multi_face_landmarks:
             landmarks = results.multi_face_landmarks[0].landmark
@@ -269,6 +270,7 @@ class DMSStreamManager:
         self.is_yawning = False
         self.ear_value = 0.0
         self.yawn_value = 0.0
+        self.last_face_time = 0.0   # last time a face was seen (live uplink sends only while this is recent)
         
         # AI frame skip counter for Jetson optimization
         self.ai_frame_skip = 3 if self.is_jetson else 2  # Process every Nth frame
@@ -576,6 +578,8 @@ class DMSStreamManager:
                 self.is_yawning = self.yawn_alert_active
                 self.ear_value = ear
                 self.yawn_value = yawn
+                if getattr(self.detector, 'face_detected', False):
+                    self.last_face_time = current_time
             
             # Emit status via SocketIO on change
             if self.drowsy_alert_active != old_drowsy or self.yawn_alert_active != old_yawning:
@@ -601,7 +605,8 @@ class DMSStreamManager:
                 'is_drowsy': self.is_drowsy,
                 'is_yawning': self.is_yawning,
                 'ear_value': float(self.ear_value),
-                'yawn_value': float(self.yawn_value)
+                'yawn_value': float(self.yawn_value),
+                'face_detected': time.time() - self.last_face_time < 0.7,   # short grace so one missed frame does not flicker
             }
     
     def is_drowsy_detected(self):
@@ -685,6 +690,7 @@ class DMSStreamManager:
                 self.is_yawning = False
                 self.ear_value = 0.0
                 self.yawn_value = 0.0
+                self.last_face_time = 0.0
                 self.drowsy_alert_active = False
                 self.yawn_alert_active = False
         except Exception:
