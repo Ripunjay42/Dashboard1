@@ -12,13 +12,13 @@ const f = (x, u = '') => (x == null ? '--' : `${x}${u}`);
 
 function Stats({ title, rows }) {
   return (
-    <div className="rounded-xl bg-gray-800/50 border border-gray-700/60 overflow-hidden">
-      <div className="px-3 py-1.5 text-[10px] tracking-widest text-cyan-400 font-bold uppercase bg-gray-800/70">{title}</div>
+    <div className="shrink-0 rounded-xl bg-gray-800/50 border border-gray-700/60 overflow-hidden">
+      <div className="px-3 py-2 text-sm tracking-widest text-cyan-400 font-bold uppercase bg-gray-800/70">{title}</div>
       <div className="grid grid-cols-2 xl:grid-cols-3 gap-px bg-gray-700/40">
         {rows.map(([k, v, c]) => (
           <div key={k} className="bg-gray-950 px-3 py-2 min-w-0">
-            <div className="text-[10px] text-gray-500 truncate">{k}</div>
-            <div className="text-sm font-mono font-semibold truncate" style={{ color: c || '#e5e7eb' }}>{v}</div>
+            <div className="text-sm text-gray-400">{k}</div>
+            <div className="text-xl font-mono font-semibold break-words" style={{ color: c || '#e5e7eb' }}>{v}</div>
           </div>
         ))}
       </div>
@@ -34,12 +34,12 @@ const DtReportPanel = ({ report: r, onClose }) => {
   return (
     <div className="absolute inset-0 z-30 bg-gray-950 flex flex-col p-4 gap-3 overflow-auto" style={{ animation: 'dt-fade .25s ease-out' }}>
       <div className="flex items-center gap-2 shrink-0">
-        <MdInsights className="w-5 h-5 text-cyan-400" />
+        <MdInsights className="w-7 h-7 text-cyan-400" />
         <div>
-          <div className="text-white font-semibold leading-tight">Driving analytics</div>
-          <div className="text-[11px] text-gray-500">From the digital twin · {when(r.sent_at)}{r.records ? ` · ${r.records.driver} driver · ${r.records.vehicle} vehicle records` : ''}</div>
+          <div className="text-xl text-white font-semibold leading-tight">Driving analytics</div>
+          <div className="text-sm text-gray-400">From the digital twin · {when(r.sent_at)}{r.records ? ` · ${r.records.driver} driver · ${r.records.vehicle} vehicle records` : ''}</div>
         </div>
-        <button onClick={onClose} title="Close" className="ml-auto p-1 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"><MdClose className="w-5 h-5" /></button>
+        <button onClick={onClose} title="Close" className="ml-auto p-1 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"><MdClose className="w-7 h-7" /></button>
       </div>
 
       <Stats title="Driver" rows={[

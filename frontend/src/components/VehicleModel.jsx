@@ -13,7 +13,7 @@ import modelUrl from '../assets/rikshaw.glb?inline';
 // shadow map and the sensor markers are only recalculated when the vehicle is turned.
 // The home view is unmounted while a camera feature runs, so it never competes with detection.
 const SKY = 0x090d16;                   // matches the home panel background
-const CAMERA_POSITION = [0, 3.4, 7.2];  // behind and above; x = 0 keeps the road straight
+const CAMERA_POSITION = [0, 4.6, 6.8];  // behind and above; x = 0 keeps the road straight
 const CAMERA_TARGET = [0, 0.8, -1.4];
 const DRAG_SPEED = 0.01;                // radians of turn per pixel dragged sideways
 const FPS = 30;
@@ -275,12 +275,12 @@ const VehicleModel = ({ onError, speed = 0, pirAlert = 0 }) => {
           <div key={sensor.id} ref={(el) => { markerRefs.current[sensor.id] = el; }} className="group absolute left-0 top-0 opacity-0 hover:z-10">
             <div className="relative -translate-x-1/2 -translate-y-1/2">
               <div
-                className="relative flex items-center justify-center w-8 h-8 rounded-full"
-                style={{ background: 'rgba(2, 6, 23, 0.78)', border: `1.5px solid ${color}`, boxShadow: `0 0 ${alert ? 28 : 14}px ${color}, inset 0 0 8px ${color}55` }}
+                className="relative flex items-center justify-center w-5 h-5 rounded-full"
+                style={{ background: 'rgba(2, 6, 23, 0.78)', border: `1px solid ${color}`, boxShadow: `0 0 ${alert ? 16 : 7}px ${color}, inset 0 0 4px ${color}55` }}
               >
-                <Icon className="w-5 h-5" style={{ color, filter: `drop-shadow(0 0 4px ${color})` }} />
+                <Icon className="w-3 h-3" style={{ color, filter: `drop-shadow(0 0 2px ${color})` }} />
               </div>
-              <div className="absolute inset-0 rounded-full border-2 animate-ping pointer-events-none" style={{ borderColor: color, animationDuration: alert ? '0.6s' : '1.8s' }} />
+              <div className="absolute inset-0 rounded-full border animate-ping pointer-events-none" style={{ borderColor: color, animationDuration: alert ? '0.6s' : '1.8s' }} />
               <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 opacity-0 group-hover:opacity-100 transition-opacity bg-slate-900 border border-cyan-500/50 rounded-lg px-3 py-1.5 whitespace-nowrap pointer-events-none">
                 <div className="text-[13px] text-cyan-300 font-bold">{sensor.name}</div>
                 <div className="text-[11px] text-cyan-200">{sensor.place}</div>
