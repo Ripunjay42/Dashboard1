@@ -175,7 +175,7 @@ const BlindSpotDetector = ({ onBack }) => {
       {/* Video Feed Container */}
       <div className="flex-1 flex gap-2 bg-gray-950 rounded-2xl overflow-hidden relative">
         {loading && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-10">
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-950 z-10">
             <div className="animate-spin rounded-full h-12 w-12 border-4 border-cyan-500 border-t-transparent mb-4"></div>
             <p className="text-white text-lg">{loadingMessage}</p>
           </div>
@@ -199,7 +199,7 @@ const BlindSpotDetector = ({ onBack }) => {
           <>
             {/* Left Section - Shows feed when viewMode is 'left' or 'both' */}
             <div className="flex-1 relative border-2 border-gray-700 rounded-2xl overflow-hidden">
-              <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
+              <div className="absolute top-2 left-2 bg-gray-950 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">LEFT MIRROR</span>
               </div>
               {(viewMode === 'left' || viewMode === 'both') && isActive ? (
@@ -210,7 +210,7 @@ const BlindSpotDetector = ({ onBack }) => {
                   style={{ display: 'block' }}
                 />
               ) : (
-                <div className="w-full h-full flex items-center justify-center bg-gray-900">
+                <div className="w-full h-full flex items-center justify-center bg-gray-950">
                   <div className="text-center">
                     <div className="text-gray-500 text-4xl mb-2">◀</div>
                     <p className="text-gray-500 text-sm">Switch to Left Camera</p>
@@ -231,7 +231,7 @@ const BlindSpotDetector = ({ onBack }) => {
 
             {/* Right Section - Shows feed when viewMode is 'right' or 'both' */}
             <div className="flex-1 relative border-2 border-gray-700 rounded-2xl overflow-hidden">
-              <div className="absolute top-2 left-2 bg-black/70 px-3 py-1 rounded-lg z-10">
+              <div className="absolute top-2 left-2 bg-gray-950 px-3 py-1 rounded-lg z-10">
                 <span className="text-white text-sm font-bold">RIGHT MIRROR</span>
               </div>
               {(viewMode === 'right' || viewMode === 'both') && isActive ? (
@@ -242,7 +242,7 @@ const BlindSpotDetector = ({ onBack }) => {
                   style={{ display: 'block' }}
                 />
               ) : (
-                <div className="w-full h-full flex items-center justify-center bg-gray-900">
+                <div className="w-full h-full flex items-center justify-center bg-gray-950">
                   <div className="text-center">
                     <div className="text-gray-500 text-4xl mb-2">▶</div>
                     <p className="text-gray-500 text-sm">Switch to Right Camera</p>

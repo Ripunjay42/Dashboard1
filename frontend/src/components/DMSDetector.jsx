@@ -118,7 +118,7 @@ const DMSDetector = ({ onBack }) => {
       {/* Video Feed Container */}
       <div className="flex-1 flex items-center justify-center bg-gray-950 rounded-2xl overflow-hidden relative">
         {loading && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-10">
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-950 z-10">
             <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent mb-4"></div>
             <p className="text-white text-lg">{loadingMessage}</p>
           </div>
