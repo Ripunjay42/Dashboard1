@@ -1,7 +1,6 @@
 import React from 'react';
 import { MdInsights, MdClose } from 'react-icons/md';
 
-const scoreColor = (s) => (s >= 85 ? '#34d399' : s >= 65 ? '#22d3ee' : s >= 40 ? '#fbbf24' : '#f87171');
 
 /** Analytics chip (right end of the feature bar) and the small "new analytics" card under it. */
 const DtChip = ({ dt }) => (
@@ -17,7 +16,7 @@ const DtChip = ({ dt }) => (
         <div className="w-9 h-9 rounded-xl bg-cyan-500/15 flex items-center justify-center shrink-0"><MdInsights className="w-5 h-5 text-cyan-300" /></div>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold text-white leading-tight">New driving analytics</div>
-          <div className="text-xs text-gray-400 mt-0.5">Sent from the digital twin · score <span className="font-mono" style={{ color: scoreColor(dt.toast.score?.value) }}>{dt.toast.score?.value}</span></div>
+          <div className="text-xs text-gray-400 mt-0.5">Sent from the digital twin</div>
           <button onClick={() => dt.open(dt.toast)} className="mt-2 text-xs font-semibold text-cyan-300 hover:text-cyan-200">Check analytics →</button>
         </div>
         <button onClick={() => dt.setToast(null)} className="text-gray-500 hover:text-gray-300"><MdClose className="w-4 h-4" /></button>

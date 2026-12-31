@@ -5,7 +5,7 @@ import carImage from '../assets/car_3d.png';
 // Loaded separately so three.js and the model don't slow down the first paint
 const VehicleModel = lazy(() => import('./VehicleModel'));
 
-const Car3DView = ({ pirAlert = 0 }) => {
+const Car3DView = ({ pirAlert = 0, speed = 0 }) => {
   // Fall back to the flat picture if WebGL or the model is unavailable
   const [modelFailed, setModelFailed] = useState(false);
   const handleModelError = useCallback(() => setModelFailed(true), []);
@@ -133,7 +133,7 @@ const Car3DView = ({ pirAlert = 0 }) => {
       ) : (
         /* 3D road and vehicle */
         <Suspense fallback={null}>
-          <VehicleModel onError={handleModelError} />
+          <VehicleModel onError={handleModelError} speed={speed} pirAlert={pirAlert} />
         </Suspense>
       )}
 

@@ -459,7 +459,7 @@ const Dashboard = ({ onSelectUseCase }) => {
                           setActiveFeature(null);
                         }} />
                       ) : !isSwitching ? (
-                        <Car3DView pirAlert={pirAlert} />
+                        <Car3DView pirAlert={pirAlert} speed={speed} />
                       ) : null}
                     </div>
                   </div>
