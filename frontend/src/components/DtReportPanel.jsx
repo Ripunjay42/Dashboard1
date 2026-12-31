@@ -32,7 +32,7 @@ const DtReportPanel = ({ report: r, onClose }) => {
   const v = r.vehicle_stats || {};
   const faults = v.fault_codes || [];
   return (
-    <div className="absolute inset-0 z-30 bg-gray-950 flex flex-col p-4 gap-3 overflow-auto" style={{ animation: 'dt-fade .25s ease-out' }}>
+    <div className="absolute inset-0 z-30 bg-gray-950 flex flex-col p-4 gap-3 overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" style={{ animation: 'dt-fade .25s ease-out' }}>
       <div className="flex items-center gap-2 shrink-0">
         <MdInsights className="w-7 h-7 text-cyan-400" />
         <div>
