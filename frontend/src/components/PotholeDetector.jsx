@@ -173,7 +173,7 @@ const PotholeDetector = ({ onBack }) => {
       </div>
 
       {/* Video Feed Container */}
-      <div className="flex-1 flex items-center justify-center gap-4 bg-black rounded-2xl overflow-hidden relative p-2">
+      <div className="flex-1 flex items-center justify-center gap-4 bg-gray-950 rounded-2xl overflow-hidden relative p-2">
         {loading && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-10">
             <div className="animate-spin rounded-full h-12 w-12 border-4 border-orange-500 border-t-transparent mb-4"></div>
